@@ -1,0 +1,7 @@
+{
+  "uuid": "tam-vpn@tam.local",
+  "name": "tam VPN",
+  "description": "Switch tam VPN from Quick Settings.",
+  "shell-version": ["48"],
+  "version": 1
+}

@@ -1,0 +1,6 @@
+# Build outputs of `go build .` and `go build ./tools/check`, which run from the
+# repository root; `make build` and `make gnome-extension` write into bin/.
+/tam
+/check
+/_local/
+/bin/

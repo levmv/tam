@@ -1,0 +1,71 @@
+#!/sbin/openrc-run
+
+name="tam-boot-guard"
+description="Protect tam destinations before network startup"
+
+depend() {
+	need localmount
+	after modules
+	before net
+}
+
+start() {
+	ebegin "Installing tam boot protection"
+	local state_file="/run/tam-boot-guard.failed"
+	local tmp_file="/run/.tam-boot-guard.failed.$$"
+	local out_file="/run/.tam-boot-guard.out.$$"
+	rm -f "$state_file" "$tmp_file" "$out_file"
+	# Share interface, state-dir and node-id overrides from /etc/conf.d/tam
+	# so boot protection owns the same nftables table as tam daemon.
+	if [ -r /etc/conf.d/tam ]; then
+		. /etc/conf.d/tam
+	fi
+	if [ -r /etc/conf.d/tam-boot-guard ]; then
+		. /etc/conf.d/tam-boot-guard
+	fi
+	set -- boot-guard --user tam
+	[ -n "${tam_state_dir:-}" ] && set -- "$@" --state-dir "$tam_state_dir"
+	[ -n "${tam_interface:-}" ] && set -- "$@" --interface "$tam_interface"
+	[ -n "${tam_node_id:-}" ] && set -- "$@" --node-id "$tam_node_id"
+	local arg next=""
+	for arg in ${tam_args:-}; do
+		if [ -n "$next" ]; then
+			set -- "$@" "$next" "$arg"
+			next=""
+			continue
+		fi
+		case "$arg" in
+			--) break ;;
+			--state-dir|--interface|--node-id|-state-dir|-interface|-node-id)
+				next="$arg" ;;
+			--state-dir=*|--interface=*|--node-id=*|-state-dir=*|-interface=*|-node-id=*)
+				set -- "$@" "$arg" ;;
+		esac
+	done
+	[ -n "$next" ] && set -- "$@" "$next"
+	local out rc reason
+	# Capture output in a temp file rather than a command-substitution pipe so
+	# an orphaned descendant cannot keep start() blocked past the 5s timeout.
+	timeout -k 1 5 /usr/local/bin/tam "$@" > "$out_file" 2>&1
+	rc=$?
+	out=$(cat "$out_file" 2>/dev/null)
+	rm -f "$out_file"
+	if [ "$rc" -ne 0 ]; then
+		case "$rc" in
+			124|137|143)
+				reason="timed out"
+				eerror "tam boot-guard timed out after 5s"
+				;;
+			*)
+				reason=$(printf '%s\n' "$out" | head -n 1)
+				[ -z "$reason" ] && reason="exit $rc"
+				[ -n "$out" ] && eerror "$out"
+				;;
+		esac
+		(umask 022 && printf '%s\n' "$reason" > "$tmp_file") && mv -f "$tmp_file" "$state_file"
+		rm -f "$tmp_file"
+		eend 1
+		return 1
+	fi
+	eend 0
+}

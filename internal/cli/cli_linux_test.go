@@ -1,0 +1,830 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"io"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"tam/internal/ctl"
+	"tam/internal/node"
+	"tam/internal/roster"
+	"tam/internal/wire"
+)
+
+func TestUsageError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"invite", "bad name"}, nil, &stdout, &stderr); code != ctl.ExitUsage {
+		t.Fatalf("exit code = %d, want %d", code, ctl.ExitUsage)
+	}
+	if stdout.Len() != 0 || stderr.String() != "Invalid node name. Use a lowercase name like home-server.\n" {
+		t.Fatalf("stdout = %q, stderr = %q", &stdout, &stderr)
+	}
+}
+
+func TestHelpOutputAndSSHPassthrough(t *testing.T) {
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := Run(t.Context(), args, nil, &out, &stderr)
+		return code, out.String(), stderr.String()
+	}
+
+	if code, out, stderr := run(); code != ctl.ExitOK || !strings.Contains(out, "Daily / Local") ||
+		!strings.Contains(out, "Network Administration") || strings.Contains(out, "Global Options") || stderr != "" {
+		t.Fatalf("bare tam returned %d: %q %q", code, out, stderr)
+	}
+	codeH, outH, errH := run("--help")
+	codeHelp, outHelp, errHelp := run("help")
+	if codeH != ctl.ExitOK || codeHelp != ctl.ExitOK || outH != outHelp || errH != "" || errHelp != "" ||
+		!strings.Contains(outH, "Global Options:") {
+		t.Fatalf("--help vs help mismatch: %d/%d", codeH, codeHelp)
+	}
+	if code, out, stderr := run("help", "system"); code != ctl.ExitOK ||
+		!strings.Contains(out, "tam daemon") || !strings.Contains(out, "tam boot-guard") || stderr != "" {
+		t.Fatalf("help system returned %d: %q %q", code, out, stderr)
+	}
+
+	// "tam help <cmd>" and "tam <cmd> --help" must generate identical help.
+	for _, path := range [][]string{
+		{"status"}, {"network"}, {"node", "set"}, {"node", "show"}, {"node", "rotate-envelope"},
+		{"group", "member", "add"}, {"allow", "rm"}, {"mobile", "entry", "set"}, {"mobile", "profile", "export"},
+		{"roster", "resolve"}, {"admin", "unlock"}, {"vpn", "on"}, {"exit", "list"}, {"route", "set"},
+	} {
+		c1, o1, e1 := run(append([]string{"help"}, path...)...)
+		c2, o2, e2 := run(append(slices.Clone(path), "--help")...)
+		if c1 != ctl.ExitOK || c2 != ctl.ExitOK || o1 != o2 || e1 != "" || e2 != "" {
+			t.Errorf("help mismatch for %v: codes %d/%d, errs %q/%q", path, c1, c2, e1, e2)
+		}
+	}
+	if code, _, _ := run("help", "node", "nonexistent"); code != ctl.ExitUsage {
+		t.Fatalf("unknown help topic returned %d, want usage", code)
+	}
+	if code, out, stderr := run("ssh", "--help"); code != ctl.ExitOK || !strings.Contains(out, "tam ssh") || stderr != "" {
+		t.Fatalf("tam ssh --help returned %d: %q %q", code, out, stderr)
+	}
+	if code, out, stderr := run("ping", "--help"); code != ctl.ExitOK || strings.Contains(out, "0 runs until interrupted") || stderr != "" {
+		t.Fatalf("tam ping --help should not advertise --count 0: %d %q %q", code, out, stderr)
+	}
+	if code, out, stderr := run("vpn", "on", "--help"); code != ctl.ExitOK || !strings.Contains(out, "exit code 5") || stderr != "" {
+		t.Fatalf("tam vpn on --help should explain DNS exit code 5: %d %q %q", code, out, stderr)
+	}
+	args := []string{"--socket", filepath.Join(t.TempDir(), "missing.sock"), "ssh", "peer", "echo", "--help"}
+	if code, out, stderr := run(args...); code != ctl.ExitLocal || !strings.Contains(stderr, "Cannot reach the local tam daemon") {
+		t.Fatalf("SSH with a remote help flag returned %d: %q %q", code, out, stderr)
+	}
+}
+
+func TestParseFlagsAnywhere(t *testing.T) {
+	fs := commandFlags("test")
+	count := fs.Int("count", 0, "count")
+	flagBool := fs.Bool("all", false, "all")
+	name := fs.String("entry", "", "entry")
+	pos, err := parseFlags(fs, []string{"--all", "pos1", "--count", "3", "pos2", "--entry=node-1", "--", "--not-a-flag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !*flagBool || *count != 3 || *name != "node-1" || !slices.Equal(pos, []string{"pos1", "pos2", "--not-a-flag"}) {
+		t.Fatalf("unexpected parse result: all=%t count=%d entry=%q pos=%v", *flagBool, *count, *name, pos)
+	}
+}
+
+func TestMigrationHints(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status", "peer"}, "tam node show"},
+		{[]string{"status", "--verbose"}, "status does not accept --verbose"},
+		{[]string{"invite", "peer", "--replace"}, "tam node replace"},
+		{[]string{"node", "set", "peer", "--rotate-envelope", "udp4"}, "tam node rotate-envelope"},
+		{[]string{"group", "add", "front", "peer"}, "tam group create"},
+		{[]string{"group", "del", "front", "peer"}, "tam group member rm"},
+		{[]string{"allow", "del", "a", "to", "b", "--icmp"}, "tam allow rm"},
+		{[]string{"allow", "add", "a", "--to", "b", "--icmp"}, "allow add SRC to DST"},
+		{[]string{"allow", "list", "--admin"}, "tam allow local"},
+		{[]string{"allow", "rm", "a", "to", "b"}, "--all"},
+		{[]string{"allow", "rm", "a", "to", "b", "--all", "--icmp"}, "Cannot combine --all"},
+		{[]string{"dns", "add", "app.example.net", "--to", "home"}, "tam dns set"},
+		{[]string{"dns", "set", "app.example.net", "--to", "home"}, "tam dns set NAME NODE"},
+		{[]string{"dns", "del", "app.example.net"}, "tam dns rm"},
+		{[]string{"route", "add", "1.2.3.4/32", "--via", "eu"}, "tam route set PREFIX via PEER"},
+		{[]string{"route", "set", "1.2.3.4/32", "--via", "eu"}, "tam route set PREFIX via PEER"},
+		{[]string{"route", "del", "1.2.3.4/32"}, "tam route rm PREFIX"},
+		{[]string{"mobile", "add", "phone", "--entry", "edge"}, "tam mobile profile add"},
+		{[]string{"mobile", "entry", "edge", "--wss-socket", "/a"}, "tam mobile entry set"},
+		{[]string{"mobile", "entry", "set", "edge", "--wss-socket", "none"}, "tam mobile entry rm"},
+		{[]string{"admin", "resolve"}, "tam roster resolve"},
+	} {
+		var out, stderr bytes.Buffer
+		if code := Run(t.Context(), tc.args, nil, &out, &stderr); code != ctl.ExitUsage || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("tam %v: got code %d stderr %q, want usage containing %q", tc.args, code, stderr.String(), tc.want)
+		}
+	}
+}
+
+func TestDaemonStartReportsMissingStateDirectory(t *testing.T) {
+	var out, stderr bytes.Buffer
+	missing := filepath.Join(t.TempDir(), "missing-state")
+	args := []string{"daemon", "--ctl-gid", "0", "--state-dir", missing}
+	if code := Run(t.Context(), args, nil, &out, &stderr); code != ctl.ExitLocal || out.Len() != 0 ||
+		!strings.Contains(stderr.String(), "Unable to load the prepared node identity") || !strings.Contains(stderr.String(), missing) {
+		t.Fatalf("daemon returned %d: %q %q", code, &out, &stderr)
+	}
+	stderr.Reset()
+	if code := Run(t.Context(), append(args, "--json"), nil, &out, &stderr); code != ctl.ExitLocal || stderr.Len() != 0 {
+		t.Fatalf("daemon --json returned %d: %q %q", code, &out, &stderr)
+	}
+	var response ctl.Response
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.Error == nil ||
+		response.Error.Code != "local_failure" || strings.Contains(response.Error.Message, missing) {
+		t.Fatalf("unexpected daemon --json response: %q", &out)
+	}
+}
+
+func TestSystemDNSStatusOnlyShowsExceptions(t *testing.T) {
+	for _, tc := range []struct{ state, want string }{
+		{"", ""},
+		{"ready", ""},
+		{"pending", "system DNS: pending\n"},
+		{"manual", "system DNS: manual\n"},
+		{"probe_failed", "system DNS: probe failed\n"},
+	} {
+		var out strings.Builder
+		writeSystemDNSStatus(&out, tc.state)
+		if out.String() != tc.want {
+			t.Errorf("state %q produced %q, want %q", tc.state, out.String(), tc.want)
+		}
+	}
+}
+
+type statusBackend node.Action
+
+func (b statusBackend) Control(_ context.Context, c node.Control) (node.Action, error) {
+	if c.Kind != node.ControlStatus {
+		return node.Action{}, node.ErrUnsupported
+	}
+	return node.Action(b), nil
+}
+
+func (statusBackend) ImportRoster(context.Context, io.Reader) (roster.Revision, error) {
+	return roster.Revision{}, node.ErrUnsupported
+}
+
+func TestStatusShowsDNSFailureWithoutUpstreamAdvisory(t *testing.T) {
+	c, out := testCLIWithBackend(t, statusBackend{Status: node.Status{
+		DataReady: true, DNSErr: node.ErrExitDNSUpstream, ExitDNSWarning: "System DNS has separate routes for some domains.",
+	}})
+	c.json = false
+	if code := c.run(t.Context(), []string{"status"}); code != ctl.ExitOK ||
+		!strings.Contains(out.String(), "External DNS has no usable upstream") || strings.Contains(out.String(), "DNS upstream warning:") {
+		t.Fatalf("status returned %d: %s", code, out)
+	}
+}
+
+type healthStatusBackend struct{ statusBackend }
+
+func (b healthStatusBackend) Control(ctx context.Context, c node.Control) (node.Action, error) {
+	if c.Kind == node.ControlHealth {
+		switch c.Name {
+		case "2":
+			return node.Action{Target: wire.HealthReport{
+				Traffic: []wire.InterfaceTraffic{{Name: "eth0", RXBytes: 1_500_000, TXBytes: 250_000}},
+			}}, nil
+		case "3":
+			return node.Action{}, node.ErrTimeout
+		case "5":
+			return node.Action{}, node.ErrPolicy
+		}
+	}
+	return b.statusBackend.Control(ctx, c)
+}
+
+func TestNetworkParallelHealthAndNodeCardRendering(t *testing.T) {
+	c, _ := testCLIWithBackend(t, healthStatusBackend{})
+	age := int64(3 * 60 * 1000)
+	revision := ctl.Revision{Version: 1, Hash: strings.Repeat("01", 32)}
+	nodes := []networkNode{
+		{ID: 1, Name: "here", Self: true, Observed: true, IPv4: netip.MustParseAddr("10.77.0.1"), IPv6: netip.MustParseAddr("fd00::1"), Groups: []string{"trusted"}, Relays: relaySummary{Mode: "all"}},
+		{ID: 2, Name: "relay", Observed: true, IPv4: netip.MustParseAddr("10.77.0.2"), IPv6: netip.MustParseAddr("fd00::2"),
+			NextHop: 2, LastSeenMS: &age, Functions: roster.Functions{Relay: true, Exit: true}, ExitMaxMbps: 40,
+			Transports: []string{"udp", "tcp"},
+			Endpoints: []endpointSummary{
+				{Name: "udp4", Profile: roster.UDP, Listen: netip.MustParseAddrPort("0.0.0.0:41234"), Addresses: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.2:41234")}},
+				{Name: "tcp4", Profile: roster.TCP, Listen: netip.MustParseAddrPort("0.0.0.0:41234"), Addresses: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.2:41234")}},
+			},
+			Relays: relaySummary{Mode: "none"},
+		},
+		{ID: 3, Name: "slow", Observed: true, IPv4: netip.MustParseAddr("10.77.0.3"), NextHop: 2, LastSeenMS: &age, Relays: relaySummary{Mode: "list", Nodes: []string{"relay"}}},
+		{ID: 4, Name: "offline", Observed: true, IPv4: netip.MustParseAddr("10.77.0.4"), LastSeenMS: &age, Relays: relaySummary{Mode: "all"}},
+		{ID: 5, Name: "denied", Observed: true, IPv4: netip.MustParseAddr("10.77.0.5"), NextHop: 5, Relays: relaySummary{Mode: "all"}},
+	}
+	c.collectNetworkHealth(t.Context(), nodes, revision, &wire.HealthPermit{})
+	if got := nodes[1].LastSeenMS; got == nil || *got != 0 || len(nodes[1].Traffic) != 1 {
+		t.Fatalf("relay health was not polled: %+v", nodes[1])
+	}
+	if !nodes[2].HealthTimedOut {
+		t.Fatal("slow peer did not record health timeout")
+	}
+	if nodes[3].HealthTimedOut || nodes[3].LastSeenMS == nil || *nodes[3].LastSeenMS != age {
+		t.Fatalf("offline peer should not be polled: %+v", nodes[3])
+	}
+	if nodes[4].HealthTimedOut {
+		t.Fatal("a local rejection was reported as a peer timeout")
+	}
+
+	dash := networkDashboard{
+		Version:    ctl.Version,
+		Revision:   revision,
+		IPv4Subnet: netip.MustParsePrefix("10.77.0.0/24"),
+		IPv6Subnet: netip.MustParsePrefix("fd00::/48"),
+		Status:     &ctl.Status{State: "ready", Accepted: revision, Target: revision},
+		Nodes:      nodes,
+		Groups:     []groupSummaryRow{{Name: "trusted", Members: []string{"here"}}, {Name: "staging"}},
+		RuleCount:  2,
+	}
+	full := renderNetworkDashboard(dash, false)
+	rows := strings.Join(strings.Fields(full), " ")
+	for _, want := range []string{
+		"Network · Roster 1 (01010101) · 5 nodes (1 relay, 1 exit)",
+		"NODE IPv4 PATH ROLES TRANSPORTS GROUPS RX (GB) TX (GB) STATUS",
+		"● relay 10.77.0.2 Direct relay, exit (40 Mbps) udp, tcp — <0.1 <0.1",
+		"◐ slow 10.77.0.3 via relay — — — No health reply",
+		"○ offline 10.77.0.4 No route — — — Last reply 3m ago",
+		"● denied 10.77.0.5 Direct",
+		"Empty groups @staging",
+		"Access rules 2 rules",
+	} {
+		if !strings.Contains(rows, want) {
+			t.Errorf("missing %q in network dashboard:\n%s", want, full)
+		}
+	}
+	if strings.Contains(full, "eth0") {
+		t.Errorf("single-interface overview should omit interface name:\n%s", full)
+	}
+	for _, tc := range []struct {
+		bytes uint64
+		want  string
+	}{
+		{0, "0.0"},
+		{1, "<0.1"},
+		{19_300_000, "<0.1"},
+		{50_000_000, "0.1"},
+		{137_200_000, "0.1"},
+		{859_900_000, "0.9"},
+		{511_800_000_000, "511.8"},
+	} {
+		if got := trafficGB(tc.bytes); got != tc.want {
+			t.Errorf("trafficGB(%d) = %q, want %q", tc.bytes, got, tc.want)
+		}
+	}
+	multiDash := dash
+	multiDash.Nodes = slices.Clone(dash.Nodes)
+	multiDash.Nodes[1].Traffic = []wire.InterfaceTraffic{
+		{Name: "eth0", RXBytes: 1_500_000, TXBytes: 250_000},
+		{Name: "wg0", RXBytes: 500_000, TXBytes: 100_000},
+	}
+	multiOut := renderNetworkDashboard(multiDash, false)
+	if !strings.Contains(multiOut, "TRAFFIC") || !strings.Contains(multiOut, "eth0 ↓ 1.5 MB ↑ 250.0 kB; wg0 ↓ 500.0 kB ↑ 100.0 kB") {
+		t.Errorf("multi-interface dashboard did not fall back to TRAFFIC column:\n%s", multiOut)
+	}
+
+	name := func(id uint8) string { return nodes[id-1].Name }
+	card := renderNodeCard(nodes[1], name, false, time.Now(), false)
+	for _, want := range []string{
+		"relay  ·  Node 2  ·  Direct",
+		"udp4", "tcp4", "198.51.100.2:41234",
+		"Default-route traffic", "eth0", "↓ 1.5 MB", "↑ 250.0 kB",
+	} {
+		if !strings.Contains(card, want) {
+			t.Errorf("missing %q in node card:\n%s", want, card)
+		}
+	}
+}
+
+func TestStatusFormatsIssuesAndIPv4Routes(t *testing.T) {
+	age := int64(3 * 60 * 1000)
+	s := &ctl.Status{
+		State: "error",
+		VPN:   &ctl.VPNStatus{Exit: &ctl.ExitStatus{NodeID: 2, State: "exit_denied"}},
+		IPv4Routes: []ctl.IPv4Route{
+			{Prefix: netip.MustParsePrefix("198.51.100.0/24"), Via: 2, ViaName: "eu-1", State: "exit_denied"},
+			{Prefix: netip.MustParsePrefix("203.0.113.0/24"), Via: 2, State: "exit_denied"},
+		},
+		Issues: []ctl.Issue{
+			{Component: "dns", Message: "External DNS failed"},
+			{Component: "boot", Message: "Boot protection failed"},
+		},
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "here", Self: true},
+			{ID: 2, Name: "eu-1", NextHop: 2},
+			{ID: 3, Name: "offline", LastSeenMS: &age},
+		},
+	}
+	got := renderLocalStatus(s, false)
+	for _, want := range []string{
+		"Off · exit node-2 (exit denied)\n",
+		"  198.51.100.0/24 via eu-1 (exit denied)\n",
+		"  203.0.113.0/24 via node-2 (exit denied)\n",
+		"DNS: External DNS failed\n",
+		"Boot protection: Boot protection failed\n",
+		"Last reply 3m ago",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in status:\n%s", want, got)
+		}
+	}
+}
+
+type vpnRecorderBackend struct {
+	statusBackend
+	last       node.Control
+	proxyState string
+}
+
+func (b *vpnRecorderBackend) ChangeVPN(_ context.Context, c node.Control) error {
+	b.last = c
+	return nil
+}
+
+func (b *vpnRecorderBackend) ProxyExitStatus() (uint8, string) {
+	if b.proxyState != "" {
+		return 2, b.proxyState
+	}
+	return 2, "ready"
+}
+
+func TestVPNOnWithExitAndExitList(t *testing.T) {
+	b := &vpnRecorderBackend{
+		statusBackend: statusBackend{
+			Status: node.Status{DataReady: true},
+			VPN:    node.VPNStatus{Exit: 2, ExitName: "eu-1"},
+			Peers: []node.PeerStatus{
+				{ID: 1, Name: "laptop", Self: true, Functions: roster.Functions{Exit: true}},
+				{ID: 2, Name: "eu-1", Functions: roster.Functions{Exit: true, ExitIPv6: true}, NextHop: 2},
+				{ID: 3, Name: "us-1", Functions: roster.Functions{Exit: true}, NextHop: 2},
+				{ID: 4, Name: "plain", NextHop: 4},
+			},
+		},
+		proxyState: "allowed",
+	}
+	c, out := testCLIWithBackend(t, b)
+	c.json = false
+	if code := c.run(t.Context(), []string{"vpn", "on", "--exit", "eu-1"}); code != ctl.ExitOK {
+		t.Fatalf("vpn on --exit failed: %d %s", code, out)
+	}
+	if b.last.Kind != node.ControlVPNOn || b.last.Name != "eu-1" {
+		t.Fatalf("unexpected VPN control: %+v", b.last)
+	}
+	out.Reset()
+	if code := c.run(t.Context(), []string{"exit"}); code != ctl.ExitOK {
+		t.Fatalf("exit returned %d: %s", code, out)
+	}
+	text := out.String()
+	for _, want := range []string{"VPN", "laptop", "self (proxy only)", "* eu-1", "selected", "IPv4 + IPv6", "us-1", "available", "IPv4", "via eu-1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("exit list missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "plain") {
+		t.Fatalf("exit list included non-exit peer:\n%s", text)
+	}
+
+	// While VPN is on, exit list must show VPN tunnel reachability (e.g.
+	// "reachable") rather than only SOCKS proxy permission ("allowed").
+	b.statusBackend.VPN = node.VPNStatus{On: true, Exit: 2, ExitName: "eu-1", ExitState: "reachable"}
+	out.Reset()
+	if code := c.run(t.Context(), []string{"exit", "list"}); code != ctl.ExitOK {
+		t.Fatalf("exit list with VPN on returned %d: %s", code, out)
+	}
+	if !strings.Contains(out.String(), "selected (reachable)") {
+		t.Fatalf("exit list dropped VPN reachability state:\n%s", out.String())
+	}
+	out.Reset()
+	if code := c.run(t.Context(), []string{"exit", "list", "--json"}); code != ctl.ExitOK {
+		t.Fatalf("exit list --json returned %d: %s", code, out)
+	}
+	if !strings.Contains(out.String(), `"state":"reachable"`) {
+		t.Fatalf("exit list JSON did not report VPN reachable state: %s", out.String())
+	}
+}
+
+func TestNetworkRedactsWSSPathsAndSeparatesRelayModes(t *testing.T) {
+	service := roster.Service{
+		IPv4: netip.MustParsePrefix("10.77.0.0/24"),
+		IPv6: netip.MustParsePrefix("fd00:77::/48"),
+	}
+	allNode := roster.Identity{NodeID: 2, DHPublic: roster.Key{2}}
+	source := &roster.Source{
+		Nodes: []roster.SourceNode{
+			{
+				Identity:      roster.Identity{NodeID: 1, DHPublic: roster.Key{1}},
+				Name:          "auto",
+				ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll},
+			},
+			{
+				Identity:      allNode,
+				Name:          "all",
+				Functions:     roster.Functions{Relay: true, Exit: true},
+				ConnectRelays: roster.RelaySelection{Mode: roster.RelayNone},
+				Endpoints: []roster.Endpoint{{
+					Name:      "wss",
+					Profile:   roster.WSS,
+					WSSSocket: "/var/lib/tam-wss/mesh.sock",
+					WSSURL:    "wss://relay.example.net:8443/_secret_mesh_path",
+				}},
+			},
+			{
+				Identity:      roster.Identity{NodeID: 3, DHPublic: roster.Key{3}},
+				Name:          "explicit",
+				ConnectRelays: roster.RelaySelection{Mode: roster.RelayList, Nodes: []roster.NodeRef{allNode.Ref()}},
+			},
+		},
+		MobileEntries: []roster.MobileEntry{{
+			Node: allNode.Ref(),
+			MobileListener: roster.MobileListener{
+				Socket: "/var/lib/tam-wss/mobile.sock",
+				URL:    "wss://mobile.example.net/_secret_mobile_path",
+			},
+		}},
+	}
+	status := &ctl.Status{NodeID: 1, State: "ready", Peers: []ctl.Peer{{ID: 1, Name: "auto", Self: true}}}
+
+	overviewNodes := buildNetworkNodes(status, service, source, true, false)
+	rawOverview, err := json.Marshal(overviewNodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overviewJSON := string(rawOverview)
+	for _, secret := range []string{"_secret_mesh_path", "_secret_mobile_path", "/var/lib/tam-wss/mesh.sock", "/var/lib/tam-wss/mobile.sock"} {
+		if strings.Contains(overviewJSON, secret) {
+			t.Fatalf("network overview JSON leaked %q:\n%s", secret, overviewJSON)
+		}
+	}
+	for _, want := range []string{`"wss_host":"relay.example.net:8443"`, `"relays":{"mode":"all"}`, `"relays":{"mode":"list","nodes":["all"]}`} {
+		if !strings.Contains(overviewJSON, want) {
+			t.Fatalf("network overview JSON missing %q:\n%s", want, overviewJSON)
+		}
+	}
+
+	detailedNodes := buildNetworkNodes(status, service, source, true, true)
+	rawDetailed, err := json.Marshal(detailedNodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawDetailed), "_secret_mesh_path") || strings.Contains(string(rawDetailed), "_secret_mobile_path") {
+		t.Fatalf("node show JSON leaked private WSS path:\n%s", rawDetailed)
+	}
+	name := func(id uint8) string { return detailedNodes[id-1].Name }
+	autoCard := renderNodeCard(detailedNodes[0], name, false, time.Now(), false)
+	explicitCard := renderNodeCard(detailedNodes[2], name, false, time.Now(), false)
+	if !strings.Contains(autoCard, "all relays") {
+		t.Fatalf("node card for --all-relays did not show \"all relays\":\n%s", autoCard)
+	}
+	if !strings.Contains(explicitCard, "only: all") {
+		t.Fatalf("node card for --relays all did not show \"only: all\":\n%s", explicitCard)
+	}
+}
+
+func TestNetworkRevisionMismatchDoesNotMergeLivePeers(t *testing.T) {
+	service := roster.Service{
+		IPv4: netip.MustParsePrefix("10.77.0.0/24"),
+		IPv6: netip.MustParsePrefix("fd00:77::/48"),
+	}
+	source := &roster.Source{
+		Nodes: []roster.SourceNode{
+			{Identity: roster.Identity{NodeID: 1, DHPublic: roster.Key{1}}, Name: "laptop", ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll}},
+			{Identity: roster.Identity{NodeID: 2, DHPublic: roster.Key{2}}, Name: "replaced", ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll}},
+		},
+	}
+	staleStatus := &ctl.Status{
+		NodeID: 1,
+		State:  "ready",
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "old-host", NextHop: 2, UsableLinks: 1, E2EReady: true},
+		},
+	}
+	nodes := buildNetworkNodes(staleStatus, service, source, false, true)
+	for _, n := range nodes {
+		if n.Observed || n.NextHop != 0 || n.UsableLinks != 0 || n.Self {
+			t.Fatalf("mismatched revision attached stale live peer data: %+v", n)
+		}
+	}
+	dash := networkDashboard{
+		Version:         ctl.Version,
+		Revision:        ctl.Revision{Version: 2},
+		LiveUnavailable: true,
+		Status:          staleStatus,
+		Nodes:           nodes,
+	}
+	rendered := renderNetworkDashboard(dash, false)
+	if !strings.Contains(rendered, "roster changed while reading") || strings.Contains(rendered, "Direct") || strings.Contains(rendered, "Unknown") {
+		t.Fatalf("unexpected mismatched dashboard output:\n%s", rendered)
+	}
+	card := renderNodeCard(nodes[1], func(uint8) string { return "" }, true, time.Now(), false)
+	if !strings.Contains(card, "Live status unavailable") || strings.Contains(card, "Direct") {
+		t.Fatalf("unexpected mismatched node card:\n%s", card)
+	}
+}
+
+type pacedHealthBackend struct {
+	statusBackend
+	mu        sync.Mutex
+	burst     int
+	tokens    int
+	last      time.Time
+	interval  time.Duration
+	completed int
+}
+
+func (b *pacedHealthBackend) Control(ctx context.Context, c node.Control) (node.Action, error) {
+	if c.Kind != node.ControlHealth {
+		return b.statusBackend.Control(ctx, c)
+	}
+	for {
+		b.mu.Lock()
+		now := time.Now()
+		if b.last.IsZero() {
+			b.last = now
+		}
+		if elapsed := now.Sub(b.last); elapsed >= b.interval {
+			add := int(elapsed / b.interval)
+			b.tokens = min(b.burst, b.tokens+add)
+			b.last = b.last.Add(time.Duration(add) * b.interval)
+		}
+		if b.tokens > 0 {
+			b.tokens--
+			b.completed++
+			b.mu.Unlock()
+			return node.Action{Target: wire.HealthReport{}}, nil
+		}
+		wait := b.interval - now.Sub(b.last)
+		b.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return node.Action{}, node.ErrTimeout
+		case <-timer.C:
+		}
+	}
+}
+
+func TestCollectNetworkHealthPacesPastDaemonBurst(t *testing.T) {
+	// Mirror the engine's 16-burst + 8/s rate limit scaled down in time so the
+	// test finishes quickly while verifying all 32 peers answer without timeout.
+	oldBurst, oldInterval, oldTimeout := healthProbeBurst, healthProbeInterval, healthProbeTimeout
+	t.Cleanup(func() {
+		healthProbeBurst, healthProbeInterval, healthProbeTimeout = oldBurst, oldInterval, oldTimeout
+	})
+	backendInterval := 10 * time.Millisecond
+	healthProbeBurst = 16
+	healthProbeInterval = 12 * time.Millisecond
+	healthProbeTimeout = 100 * time.Millisecond
+
+	backend := &pacedHealthBackend{burst: 16, tokens: 16, interval: backendInterval}
+	c, _ := testCLIWithBackend(t, backend)
+	revision := ctl.Revision{Version: 1, Hash: strings.Repeat("ab", 32)}
+	nodes := make([]networkNode, 33)
+	nodes[0] = networkNode{ID: 1, Name: "self", Self: true, Observed: true}
+	for i := 1; i < len(nodes); i++ {
+		nodes[i] = networkNode{ID: uint8(i + 1), Name: "peer", Observed: true, NextHop: uint8(i + 1)}
+	}
+	c.collectNetworkHealth(t.Context(), nodes, revision, &wire.HealthPermit{})
+	for i := 1; i < len(nodes); i++ {
+		if nodes[i].HealthTimedOut || nodes[i].LastSeenMS == nil || *nodes[i].LastSeenMS != 0 {
+			t.Fatalf("peer %d timed out under paced health polling: %+v", i+1, nodes[i])
+		}
+	}
+}
+
+type sequenceStatusBackend struct {
+	mu      sync.Mutex
+	calls   int
+	replies []node.Action
+}
+
+func (b *sequenceStatusBackend) Control(_ context.Context, c node.Control) (node.Action, error) {
+	if c.Kind != node.ControlStatus {
+		return node.Action{}, node.ErrUnsupported
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	idx := min(b.calls, len(b.replies)-1)
+	b.calls++
+	return b.replies[idx], nil
+}
+
+func (*sequenceStatusBackend) ImportRoster(context.Context, io.Reader) (roster.Revision, error) {
+	return roster.Revision{}, node.ErrUnsupported
+}
+
+func TestRefreshAdminPathsSettlesDirectAndRespectsRevision(t *testing.T) {
+	oldTimeout, oldInterval := networkPathSettleTimeout, networkPathSettleInterval
+	t.Cleanup(func() {
+		networkPathSettleTimeout, networkPathSettleInterval = oldTimeout, oldInterval
+	})
+	networkPathSettleTimeout = 200 * time.Millisecond
+	networkPathSettleInterval = 5 * time.Millisecond
+
+	rev1 := roster.Revision{Version: 1, Hash: roster.Key{0xab}}
+	ctlRev1 := ctl.Revision{Version: 1, Hash: strings.Repeat("ab", 1) + strings.Repeat("00", 31)}
+	rev2 := roster.Revision{Version: 2, Hash: roster.Key{0xcd}}
+
+	backend := &sequenceStatusBackend{
+		replies: []node.Action{
+			{
+				Status: node.Status{DataReady: true, Accepted: rev1, Target: rev1},
+				Peers: []node.PeerStatus{
+					{ID: 1, Name: "self", Self: true},
+					{ID: 2, Name: "relay", NextHop: 2, UsableLinks: 1, E2EReady: true},
+					{ID: 3, Name: "lan", NextHop: 2, UsableLinks: 0, E2EReady: true},
+					{ID: 4, Name: "nat-peer", NextHop: 2, UsableLinks: 0, E2EReady: true},
+				},
+			},
+			{
+				Status: node.Status{DataReady: true, Accepted: rev1, Target: rev1},
+				Peers: []node.PeerStatus{
+					{ID: 1, Name: "self", Self: true},
+					{ID: 2, Name: "relay", NextHop: 2, UsableLinks: 1, E2EReady: true},
+					{ID: 3, Name: "lan", NextHop: 3, UsableLinks: 1, E2EReady: true, LastReplyAge: 150 * node.Second / 1000},
+					{ID: 4, Name: "nat-peer", NextHop: 2, UsableLinks: 0, E2EReady: true},
+				},
+			},
+		},
+	}
+	c, _ := testCLIWithBackend(t, backend)
+	zero := int64(0)
+	snap := adminSnapshot{
+		revision:     ctlRev1,
+		liveMatched:  true,
+		healthPermit: &wire.HealthPermit{},
+		nodes: []networkNode{
+			{ID: 1, Name: "self", Self: true, Observed: true},
+			{ID: 2, Name: "relay", Observed: true, NextHop: 2, UsableLinks: 1, Transports: []string{"udp"}, LastSeenMS: &zero},
+			{ID: 3, Name: "lan", Observed: true, NextHop: 2, UsableLinks: 0, Transports: []string{"udp"}, LastSeenMS: &zero,
+				Traffic: []wire.InterfaceTraffic{{Name: "eth0", RXBytes: 100, TXBytes: 50}}},
+			{ID: 4, Name: "nat-peer", Observed: true, NextHop: 2, UsableLinks: 0, LastSeenMS: &zero},
+		},
+	}
+
+	c.refreshAdminPaths(t.Context(), &snap, 0)
+	if !snap.liveMatched || snap.nodes[2].NextHop != 3 || snap.nodes[2].UsableLinks != 1 {
+		t.Fatalf("lan did not settle to Direct: %+v", snap.nodes[2])
+	}
+	if snap.nodes[2].LastSeenMS == nil || *snap.nodes[2].LastSeenMS != 0 || len(snap.nodes[2].Traffic) != 1 {
+		t.Fatalf("refresh overwrote health metadata: %+v", snap.nodes[2])
+	}
+	// Once dialable peers settled, nat-peer (no advertised transports on either
+	// side) must not keep polling until the timeout.
+	if backend.calls != 2 {
+		t.Fatalf("status calls = %d, want 2", backend.calls)
+	}
+
+	// A revision change during refresh must mark liveMatched false without
+	// combining peers from the new roster.
+	revBackend := &sequenceStatusBackend{
+		replies: []node.Action{{Status: node.Status{DataReady: true, Accepted: rev2, Target: rev2}}},
+	}
+	c2, _ := testCLIWithBackend(t, revBackend)
+	snap2 := adminSnapshot{
+		revision:     ctlRev1,
+		liveMatched:  true,
+		healthPermit: &wire.HealthPermit{},
+		nodes: []networkNode{
+			{ID: 1, Name: "self", Self: true, Observed: true},
+			{ID: 3, Name: "lan", Observed: true, NextHop: 2, Transports: []string{"udp"}},
+		},
+	}
+	c2.refreshAdminPaths(t.Context(), &snap2, 3)
+	if snap2.liveMatched {
+		t.Fatal("revision mismatch did not clear liveMatched")
+	}
+	if snap2.nodes[1].NextHop != 2 {
+		t.Fatalf("revision mismatch overwrote peer state: %+v", snap2.nodes[1])
+	}
+}
+
+type flakyHealthBackend struct {
+	statusBackend
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (b *flakyHealthBackend) Control(ctx context.Context, c node.Control) (node.Action, error) {
+	if c.Kind != node.ControlHealth {
+		return b.statusBackend.Control(ctx, c)
+	}
+	b.mu.Lock()
+	b.calls[c.Name]++
+	call := b.calls[c.Name]
+	b.mu.Unlock()
+	switch c.Name {
+	case "2":
+		if call == 1 {
+			return node.Action{}, node.ErrTimeout
+		}
+		return node.Action{Target: wire.HealthReport{
+			Traffic: []wire.InterfaceTraffic{{Name: "eth0", RXBytes: 42, TXBytes: 24}},
+		}}, nil
+	case "3":
+		return node.Action{}, node.ErrTimeout
+	case "4":
+		return node.Action{}, node.ErrPolicy
+	default:
+		return node.Action{}, node.ErrUnknownPeer
+	}
+}
+
+func TestCollectSinglePeerHealthRetriesOnceOnTimeout(t *testing.T) {
+	backend := &flakyHealthBackend{calls: make(map[string]int)}
+	c, _ := testCLIWithBackend(t, backend)
+	revision := ctl.Revision{Version: 1, Hash: strings.Repeat("01", 32)}
+	permit := &wire.HealthPermit{}
+
+	recovered := networkNode{ID: 2, Name: "flaky", Observed: true, NextHop: 2}
+	c.collectSinglePeerHealth(t.Context(), &recovered, revision, permit)
+	if recovered.HealthTimedOut || recovered.LastSeenMS == nil || *recovered.LastSeenMS != 0 || len(recovered.Traffic) != 1 {
+		t.Fatalf("flaky peer did not recover on retry: %+v", recovered)
+	}
+	if backend.calls["2"] != 2 {
+		t.Fatalf("flaky peer calls = %d, want 2", backend.calls["2"])
+	}
+
+	dead := networkNode{ID: 3, Name: "dead", Observed: true, NextHop: 3}
+	c.collectSinglePeerHealth(t.Context(), &dead, revision, permit)
+	if !dead.HealthTimedOut || backend.calls["3"] != 2 {
+		t.Fatalf("dead peer = %+v calls=%d, want timed out after 2 attempts", dead, backend.calls["3"])
+	}
+
+	denied := networkNode{ID: 4, Name: "denied", Observed: true, NextHop: 4}
+	c.collectSinglePeerHealth(t.Context(), &denied, revision, permit)
+	if denied.HealthTimedOut || backend.calls["4"] != 1 {
+		t.Fatalf("denied peer = %+v calls=%d, want single attempt without timeout", denied, backend.calls["4"])
+	}
+}
+
+func TestFlagParseErrorsAreReportedDirectly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "invite unknown flag",
+			args: []string{"invite", "edge-1", "--gruops", "exits"},
+			want: []string{"Unknown flag --gruops", `tam help invite`},
+		},
+		{
+			name: "daemon bad bridge CIDR",
+			args: []string{"daemon", "--bridge", "br0=bad"},
+			want: []string{"Invalid value", "--bridge", "ParsePrefix", `tam help daemon`},
+		},
+		{
+			name: "node set unknown flag",
+			args: []string{"node", "set", "home", "--bogus"},
+			want: []string{"Unknown flag --bogus", `tam help node set`},
+		},
+		{
+			name: "ping bad count",
+			args: []string{"ping", "home", "--count", "0"},
+			want: []string{"Invalid value", "--count", "positive integer", `tam help ping`},
+		},
+		{
+			name: "missing flag value",
+			args: []string{"invite", "edge-1", "--groups"},
+			want: []string{"Flag --groups requires a value", `tam help invite`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run(t.Context(), tc.args, nil, &stdout, &stderr)
+			if code != ctl.ExitUsage {
+				t.Fatalf("exit = %d, want %d (stderr=%q)", code, ctl.ExitUsage, stderr.String())
+			}
+			for _, sub := range tc.want {
+				if !strings.Contains(stderr.String(), sub) {
+					t.Errorf("stderr = %q, want substring %q", stderr.String(), sub)
+				}
+			}
+		})
+	}
+}
+
+func TestSSHRejectsInvalidUsername(t *testing.T) {
+	for _, bad := range []string{"-oProxyCommand=id@home", "bad user@home", "a:b@home", "a/b@home", "@home", "a@b@home"} {
+		var stdout, stderr bytes.Buffer
+		code := Run(t.Context(), []string{"ssh", bad}, nil, &stdout, &stderr)
+		if code != ctl.ExitUsage {
+			t.Errorf("ssh %q: exit = %d, want %d (stderr=%q)", bad, code, ctl.ExitUsage, stderr.String())
+		}
+	}
+}

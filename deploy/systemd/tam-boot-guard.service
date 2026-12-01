@@ -1,0 +1,19 @@
+[Unit]
+Description=Protect tam destinations before network startup
+DefaultDependencies=no
+RequiresMountsFor=/var/lib/tam /usr/local/bin/tam
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+User=tam
+Group=tam
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ExecStart=/usr/local/bin/tam boot-guard
+RemainAfterExit=yes
+TimeoutStartSec=5s

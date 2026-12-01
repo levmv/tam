@@ -1,0 +1,105 @@
+//go:build linux && integration
+
+package daemon
+
+import (
+	"errors"
+	"net/netip"
+	"os/exec"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"tam/internal/buffer"
+	"tam/internal/linuxio"
+	"tam/internal/netnstest"
+	"tam/internal/node"
+	"tam/internal/roster"
+	"tam/internal/wire"
+)
+
+func TestListenerReplacementAndFailedBind(t *testing.T) {
+	if !netnstest.Enter(t) {
+		return
+	}
+	if out, err := exec.Command("ip", "link", "set", "lo", "up").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	pool, err := buffer.NewPool(80, wire.MaxLinkMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{origin: time.Now(), pool: pool, loop: node.NewLoop(&completionEngine{done: make(chan node.Event, 1)})}
+	defer d.loop.Close()
+	var workers sync.WaitGroup
+	defer func() {
+		for _, u := range d.udp {
+			u.socket.Close()
+			close(u.queue)
+		}
+		workers.Wait()
+		if pool.InUse() != 0 {
+			t.Error("retired listener leaked packet buffers")
+		}
+	}()
+	policy := func(v4 string) *node.Policy {
+		return &node.Policy{View: roster.NodeView{Self: roster.LocalNode{Endpoints: []roster.Endpoint{
+			{Name: "udp4", Profile: roster.UDP, Listen: netip.MustParseAddrPort(v4)},
+			{Name: "udp6", Profile: roster.UDP, Listen: netip.MustParseAddrPort("[::1]:10000")},
+		}}}}
+	}
+	v4 := func() udpWorker {
+		for _, u := range d.udp {
+			if u.socket.Local().Addr().Is4() {
+				return u
+			}
+		}
+		t.Fatal("missing IPv4 listener")
+		return udpWorker{}
+	}
+	changed, err := d.syncListeners(policy("127.0.0.1:10000"), &workers)
+	if err != nil || !changed {
+		t.Fatal("initial listener", changed, err)
+	}
+	original := v4()
+	ipv6 := d.udp[1]
+	changed, err = d.syncListeners(policy("127.0.0.1:10000"), &workers)
+	if err != nil || changed || v4().socket != original.socket || v4().queue != original.queue {
+		t.Fatal("unchanged listener was replaced", changed, err)
+	}
+	changed, err = d.syncListeners(policy("127.0.0.1:10001"), &workers)
+	if err != nil || !changed || v4().socket == original.socket {
+		t.Fatal("listener did not move", changed, err)
+	}
+	blocker, err := linuxio.OpenUDP(linuxio.UDPConfig{Listen: netip.MustParseAddrPort("127.0.0.1:10002"), Pool: pool, Now: d.now, Complete: d.complete})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	survivor := v4().socket
+	changed, err = d.syncListeners(policy("127.0.0.1:10002"), &workers)
+	if err == nil || changed || v4().socket != survivor {
+		t.Fatal("failed bind discarded the working listener", changed, err)
+	}
+	for _, addr := range []string{"0.0.0.0:10001", "127.0.0.1:10001"} {
+		changed, err = d.syncListeners(policy(addr), &workers)
+		if err != nil || !changed || v4().socket.Local().String() != addr {
+			t.Fatalf("replace IPv4 listener with %s: changed=%v, err=%v", addr, changed, err)
+		}
+	}
+	overlap, err := d.openListener(netip.MustParseAddrPort("127.0.0.2:10001"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer overlap.stop()
+	survivor = v4().socket
+	changed, err = d.syncListeners(policy("0.0.0.0:10001"), &workers)
+	if !errors.Is(err, unix.EADDRINUSE) || !changed || v4().socket == survivor || v4().socket.Local() != survivor.Local() {
+		t.Fatalf("restore IPv4 listener after overlapping bind: changed=%v, err=%v", changed, err)
+	}
+	if len(d.udp) != 2 || d.udp[0] != ipv6 && d.udp[1] != ipv6 {
+		t.Fatal("IPv6 listener did not survive IPv4 changes")
+	}
+}

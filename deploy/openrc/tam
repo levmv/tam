@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+
+name="tam"
+description="tam mesh network"
+
+command="/usr/local/bin/tam"
+command_args="daemon${tam_state_dir:+ --state-dir $tam_state_dir}${tam_interface:+ --interface $tam_interface}${tam_node_id:+ --node-id $tam_node_id}${tam_args:+ $tam_args}"
+command_user="tam:tam"
+supervisor="supervise-daemon"
+pidfile="/run/tam-supervise.pid"
+capabilities="^cap_net_admin,^cap_net_bind_service"
+no_new_privs="yes"
+respawn_delay="2"
+respawn_max="0"
+output_logger="logger -t tam -p daemon.info"
+error_logger="logger -t tam -p daemon.err"
+
+depend() {
+	need localmount
+	use net logger
+	after tam-boot-guard modules net
+}
+
+start_pre() {
+	if [ ! -c /dev/net/tun ]; then
+		modprobe tun || true
+	fi
+	checkpath -d -o tam:tam -m 0755 /run/tam
+}

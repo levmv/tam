@@ -1,0 +1,24 @@
+{
+  "node_secret": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "peer_secret": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+  "net_secret": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+  "request_id": "000102030405060708090a0b0c0d0e0f",
+  "request": "tam-request-AQAAAQIDBAUGBwgJCgsMDQ4Pdwo4fCeoyBbO4A5eOt3JK6TDT_G8jVOpLhiqAd4KVEwyWVYqEhK7p0wGIaoFbvaaSK4oIgycgh38GbAKMlr0DJ7h-ZPWLLYZkTjGXMWHh0z2k5pxobu8SfChSMdm1x_SJ3u6ZmO2I_ks28R4EnPcjDDnop2juLzh94kth-hT6g8",
+  "request_hash": "40013cbb9fe36371fdcb05888c2cd401267ca837004c89b27284224d2ea6d42b",
+  "request_with_addresses": "tam-request-AQAAAQIDBAUGBwgJCgsMDQ4Pdwo4fCeoyBbO4A5eOt3JK6TDT_G8jVOpLhiqAd4KVEwyWVYqEhK7p0wGIaoFbvaaSK4oIgycgh38GbAKMlr0DATAAAIUy8MGIAENuAAAAAAAAAAAAAAAIMzDi-E3F6fexYPWL8dxztSmX0tfZGl0I0XhyTXOtogXWV6FINbehYoCGwpAgaKWrjTCKfJidU0k3k60fhjY-xlCDQ",
+  "request_addresses": [
+    "192.0.2.20:50123",
+    "[2001:db8::20]:50124"
+  ],
+  "anchor_hash": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "vectors": [
+    {
+      "address": "192.0.2.20",
+      "invite": "tam-invite-AQBAATy7n-Njcf3LBYiMLNQBJnyoNwBMibJyhCJNLqbUKyZMPbsInN3jXvqtnLIjLHWE_AJ45fj99i3PVoAG79O-AggAAAAAAAAAoKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8qAAHAIg4y7qs4Si0tF0TEVyxOFNErnXx-h7ZoYMUZgR8_MAEBBMvDwAACFIdfyHpPX1a1K29ZOB7ajZ8QRUJ9Rc6nBrnbdkmzr6GEVwGWnEBo4XgOWnf4E2MMNFygSDyuI0gRAdOzNVaNlws"
+    },
+    {
+      "address": "2001:db8::20",
+      "invite": "tam-invite-AQBAATy7n-Njcf3LBYiMLNQBJnyoNwBMibJyhCJNLqbUKyZMPbsInN3jXvqtnLIjLHWE_AJ45fj99i3PVoAG79O-AggAAAAAAAAAoKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr82AAHAIg4y7qs4Si0tF0TEVyxOFNErnXx-h7ZoYMUZgR8_MAIBBsvDIAENuAAAAAAAAAAAAAAAIGiksq2Y5fjH8jErMZ2xwg02GDIj_AqtWlqav5NOWEEdReP4xjcM1HfBVYKrP0cfngP4aLpvB_ihpr04zh5GjwA"
+    }
+  ]
+}

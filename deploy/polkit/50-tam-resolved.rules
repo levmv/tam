@@ -1,0 +1,13 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "tam" || action.lookup("interface") !== "tam0") {
+        return;
+    }
+    switch (action.id) {
+    case "org.freedesktop.resolve1.set-default-route":
+    case "org.freedesktop.resolve1.set-domains":
+    case "org.freedesktop.resolve1.set-dnssec-negative-trust-anchors":
+    case "org.freedesktop.resolve1.set-dns-over-tls":
+    case "org.freedesktop.resolve1.set-dns-servers":
+        return polkit.Result.YES;
+    }
+});
