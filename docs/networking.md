@@ -61,45 +61,51 @@ relay.example.net {
 
 ## Mobile Access (Trojan/WSS)
 
-Phones and tablets do not join the L3 mesh directly; instead they connect via Trojan over WebSocket/TLS (`sing-box`) to a designated mesh **entry** node behind Nginx or Caddy.
+Phones and tablets do not join the L3 mesh directly; instead they connect via Trojan over WebSocket/TLS (`sing-box`) to a designated mesh **entry** node behind Nginx or Caddy. A single entry listener can host multiple profiles with independent internet exits and mesh permissions.
 
-- **Internet traffic and external DNS** exit through the entry node's selected mesh exit. A single public VPS with `--exit` enabled can serve as both the mobile entry and its own internet exit (`--exit edge-1`), with no separate self-grant required; using another node as exit requires an ordinary `--exit` grant from the entry to that exit.
-- **Internal mesh services** use the entry node's ordinary outbound `--tcp` grants. Target servers see connections originating from the entry node's mesh address.
-- **DNS on the entry** resolves `.tam` names and custom `tam dns` aliases for nodes to which the entry has TCP access.
+- **Internet traffic and external DNS** exit through each profile's selected `--exit` node. A single public VPS with `--exit` enabled can serve as both the mobile entry and its own internet exit (`--exit edge-1`), with no separate self-grant required; using another node as exit requires an ordinary `--exit` grant from the entry to that exit.
+- **Internal mesh services (`--mesh`)** are opt-in per profile. Profiles with `--mesh` can reach the entry node's ordinary outbound `--tcp` grants (target servers see connections originating from the entry node's mesh address) and resolve `.tam` names and custom `tam dns` aliases for those nodes. Profiles without `--mesh` have no access to mesh TCP ports, `.tam` names, or custom `tam dns` aliases even if the entry node has outbound `--tcp` grants.
 
 ### Setup
 
 1. Add a second reverse-proxy location on the entry node (for example `/_tam-mobile` -> `/var/lib/tam-wss/mobile.sock`, with `access_log off`).
-2. Configure the entry, grant any internal TCP ports, and create + export a profile (`umask 077` gives a newly created `phone.json` mode `0600`; when re-exporting after key rotation, write to a new file or run `chmod 600 phone.json` first because shell redirection keeps an existing file's permissions):
+2. Configure the entry listener, grant any internal TCP ports if needed, and create + export profiles (`umask 077` gives a newly created `phone.json` mode `0600`; when re-exporting after key rotation, write to a new file or run `chmod 600 phone.json` first because shell redirection keeps an existing file's permissions):
 
 ```sh
 tam mobile entry set edge-1 \
   --wss-socket /var/lib/tam-wss/mobile.sock \
-  --wss-url wss://entry.example.net/_tam-mobile \
-  --exit exit-1
+  --wss-url wss://entry.example.net/_tam-mobile
 
-# Optional: allow mobile users on edge-1 to reach an internal web app on home
+# Optional: allow profiles with --mesh on edge-1 to reach an internal web app on home
 tam allow add edge-1 to home --tcp 443
 
-tam mobile profile add phone --entry edge-1
+# Full personal profile (internet exit + mesh TCP / .tam DNS)
+tam mobile profile add phone --entry edge-1 --exit exit-1 --mesh
+
+# Internet-only profile on the same entry (no mesh TCP or .tam DNS access)
+tam mobile profile add guest --entry edge-1 --exit exit-2
+
 (umask 077 && tam mobile profile export phone > phone.json)
 ```
 
-Pass `--server-ip IP` to `mobile profile export` to connect directly to `IP` while still verifying TLS against the entry's hostname. Treat `phone.json` as a secret.
+Pass `--server-ip IP` to `mobile profile export` to connect directly to `IP` while still verifying TLS against the entry's hostname. Pass `--format uri` to print a standard `trojan://` WebSocket share URI instead of a `sing-box` JSON file (compatible with generic Trojan/Xray clients such as Streisand or Happ; note that a plain URI does not configure `tam`'s `.tam` DNS routing, so the client should use DoH or TCP DNS because `tam` drops non-entry UDP DNS). Treat exported profiles and URIs as secrets.
 
-### Managing exits and revocation
+*(When upgrading an existing network to per-profile mobile rights, upgrade admin machines and mobile entry nodes before publishing edits; existing profiles from earlier rosters automatically keep their entry's exit and `--mesh` enabled. Nodes without a mobile entry do not need an immediate upgrade.)*
 
-- **Switch internet exit without re-importing on the phone:**
+### Managing rights and revocation
+
+- **Switch a profile's internet exit without re-exporting** (closes active internet streams through the previous exit once the entry applies the new roster, while keeping authorized `--mesh` streams open):
   ```sh
-  tam mobile entry set edge-1 --exit exit-2
+  tam mobile profile set phone --exit exit-2
   ```
-- **Mesh-only mode (disable internet egress and close active internet tunnels):**
+- **Disable internet egress or mesh access on a profile** (`--no-exit` leaves a `--mesh` profile in mesh-only mode; disabling both `--no-exit` and `--no-mesh` pauses the profile until re-enabled):
   ```sh
-  tam mobile entry set edge-1 --no-exit
+  tam mobile profile set phone --no-exit
+  tam mobile profile set phone --no-mesh
   ```
 - **Revoke one device:** `tam mobile profile rm phone` closes active connections and rejects its password once the entry applies the new roster.
 - **Remove the entry and all its profiles:** `tam mobile entry rm edge-1`.
-- **Replace entry keys:** `tam node replace edge-1` rotates every mobile profile password on that entry; re-export affected profiles.
+- **Replace entry keys:** `tam node replace edge-1` rotates every mobile profile password on that entry while preserving each profile's exit and `--mesh` setting; re-export affected profiles.
 
 ### Mobile limitations
 

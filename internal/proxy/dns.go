@@ -26,14 +26,16 @@ var (
 )
 
 // Lookup queries configured upstreams directly. Follow the checked CNAME chain
-// and accept only addresses of the requested record type on that chain.
-func Lookup(ctx context.Context, dial *net.Dialer, servers []netip.AddrPort, name string, ipv6 bool) ([]netip.Addr, error) {
+// and accept only addresses of the requested record type on that chain. Any
+// name inside .tam or blockedZones (such as mesh reverse DNS zones) is rejected
+// before querying upstreams and at every CNAME hop.
+func Lookup(ctx context.Context, dial *net.Dialer, servers []netip.AddrPort, name string, ipv6 bool, blockedZones ...string) ([]netip.Addr, error) {
 	recordType := dnsmessage.TypeA
 	if ipv6 {
 		recordType = dnsmessage.TypeAAAA
 	}
 	for hops := 0; ; {
-		if MeshName(name) {
+		if blockedDNSName(name, blockedZones) {
 			return nil, ErrDNSPolicy
 		}
 		queried := name
@@ -47,7 +49,7 @@ func Lookup(ctx context.Context, dial *net.Dialer, servers []netip.AddrPort, nam
 			return nil, err
 		}
 		for {
-			addrs, next, err := dnsRecords(in.Answers, name, recordType)
+			addrs, next, err := dnsRecords(in.Answers, name, recordType, blockedZones)
 			if err != nil || len(addrs) != 0 {
 				return addrs, err
 			}
@@ -66,7 +68,21 @@ func Lookup(ctx context.Context, dial *net.Dialer, servers []netip.AddrPort, nam
 	}
 }
 
-func dnsRecords(records []dnsmessage.Resource, name string, recordType dnsmessage.Type) (addresses []netip.Addr, alias string, err error) {
+func blockedDNSName(name string, zones []string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if MeshName(name) {
+		return true
+	}
+	for _, zone := range zones {
+		zone = strings.ToLower(strings.TrimSuffix(zone, "."))
+		if zone != "" && (name == zone || strings.HasSuffix(name, "."+zone)) {
+			return true
+		}
+	}
+	return false
+}
+
+func dnsRecords(records []dnsmessage.Resource, name string, recordType dnsmessage.Type, blockedZones []string) (addresses []netip.Addr, alias string, err error) {
 	for _, rr := range records {
 		if rr.Header.Class != dnsmessage.ClassINET || !strings.EqualFold(rr.Header.Name.String(), name+".") {
 			continue
@@ -85,7 +101,7 @@ func dnsRecords(records []dnsmessage.Resource, name string, recordType dnsmessag
 			if err != nil || alias != "" && alias != next {
 				return nil, "", errDNS
 			}
-			if MeshName(next) {
+			if blockedDNSName(next, blockedZones) {
 				return nil, "", ErrDNSPolicy
 			}
 			alias = next

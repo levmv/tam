@@ -588,11 +588,11 @@ func encodeSourceRecord(s sourceRecord, limit int) ([]byte, error) {
 		w.dnsAliases(s.DNSAliases)
 	})
 }
-func decodeSourceRecord(src []byte, limit int) (sourceRecord, error) {
+func decodeSourceRecord(src []byte, expectedVersion uint16, limit int) (sourceRecord, error) {
 	r := newCodecReader(src, limit)
 	r.magic(sourcePayloadMagic)
 	s := sourceRecord{PayloadVersion: r.u16()}
-	if s.PayloadVersion != SourceVersion {
+	if !supportedSourceVersion(s.PayloadVersion) || expectedVersion != 0 && s.PayloadVersion != expectedVersion {
 		r.reject(ErrVersion)
 	}
 	s.Nodes = make([]SourceNode, r.count(MaxMembers, 69, false))
@@ -618,7 +618,12 @@ func decodeSourceRecord(src []byte, limit int) (sourceRecord, error) {
 	for i := range s.Rules {
 		s.Rules[i] = ruleRecord{r.selector(), r.selector(), r.u16()}
 	}
-	s.MobileEntries, s.MobileClients = r.mobileSource()
+	if s.PayloadVersion == LegacySourceVersion {
+		s.MobileEntries, s.MobileClients = r.mobileSourceV3(s.Nodes)
+		s.PayloadVersion = SourceVersion
+	} else {
+		s.MobileEntries, s.MobileClients = r.mobileSource()
+	}
 	s.DNSAliases = r.dnsAliases()
 	return s, r.finish()
 }
@@ -752,10 +757,14 @@ func decodeViewRecord(src []byte, limit, maxStoredIntervals int) (viewRecord, er
 }
 
 func DecodeSource(src []byte, service Service, limits Limits) (*Source, error) {
+	return decodeSource(src, 0, service, limits)
+}
+
+func decodeSource(src []byte, expectedVersion uint16, service Service, limits Limits) (*Source, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	payload, err := decodeSourceRecord(src, limits.Source)
+	payload, err := decodeSourceRecord(src, expectedVersion, limits.Source)
 	if err != nil {
 		return nil, err
 	}

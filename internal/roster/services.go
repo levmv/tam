@@ -56,7 +56,9 @@ func EncodeNodeServices(s NodeServices, view NodeView, service Service, limits L
 		if s.Mobile == nil {
 			w.u8(0)
 		} else {
-			w.u8(1)
+			// Tag 2 carries per-profile exit and mesh flags; tag 0 stays byte-identical
+			// so nodes with only DNS aliases do not require a binary upgrade.
+			w.u8(2)
 			w.mobileView(*s.Mobile)
 		}
 	})
@@ -72,6 +74,8 @@ func decodeNodeServices(raw []byte, view NodeView, service Service, limits Limit
 	switch r.u8() {
 	case 0:
 	case 1:
+		s.Mobile = r.mobileViewV1()
+	case 2:
 		s.Mobile = r.mobileView()
 	default:
 		r.reject(ErrValue)

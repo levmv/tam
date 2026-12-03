@@ -493,7 +493,8 @@ func (r *proxyRuntime) openExternal(ctx context.Context, c *proxyConn, service r
 		attempt := r.dialProxyAddress(ctx, c, &dial, service, addr, target.Port)
 		return attempt.code, attempt.value
 	}
-	if proxy.MeshName(target.Name) {
+	reverse := meshReverseZones(service)
+	if proxy.MeshName(target.Name) || inDNSZone(target.Name, reverse[0]) || inDNSZone(target.Name, reverse[1]) {
 		return proxy.Denied, netip.AddrPort{}
 	}
 	dns := r.dns.active.Load()
@@ -503,7 +504,7 @@ func (r *proxyRuntime) openExternal(ctx context.Context, c *proxyConn, service r
 	bound, code := dialDualStack(ctx, dualStackOptions[netip.AddrPort]{
 		dnsCancel: dns.ctx,
 		lookup: func(query context.Context, ipv6 bool) ([]netip.Addr, error) {
-			return proxy.Lookup(query, &dial, dns.addresses, target.Name, ipv6)
+			return proxy.Lookup(query, &dial, dns.addresses, target.Name, ipv6, reverse[:]...)
 		},
 		allow: allow,
 		dial: func(dialCtx context.Context, addr netip.Addr) dualStackAttempt[netip.AddrPort] {

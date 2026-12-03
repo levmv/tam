@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"flag"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -17,10 +18,12 @@ import (
 )
 
 type mobileExportFlags struct {
-	ip string
+	format string
+	ip     string
 }
 
 func (o *mobileExportFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&o.format, "format", "sing-box", "output format: sing-box or uri")
 	fs.StringVar(&o.ip, "server-ip", "", "connect to `IP` while verifying TLS against the entry domain")
 }
 
@@ -33,7 +36,12 @@ func (c *cli) exportMobileProfile(ctx context.Context, args []string) int {
 		return c.flagUsage(flags, err)
 	}
 	if len(pos) != 1 {
-		return c.usage("Expected mobile profile export NAME [--server-ip IP]")
+		return c.usage("Expected mobile profile export NAME [--format sing-box|uri] [--server-ip IP]")
+	}
+	switch opts.format {
+	case "sing-box", "uri":
+	default:
+		return c.usage(fmt.Sprintf("Unsupported export format %q. Use sing-box or uri.", opts.format))
 	}
 	ip := &opts.ip
 	name := pos[0]
@@ -60,7 +68,11 @@ func (c *cli) exportMobileProfile(ctx context.Context, args []string) int {
 			return roster.ErrValue
 		}
 		var err error
-		profile, err = singBoxProfile(service, client, source.MobileEntries[e], bootstrap)
+		if opts.format == "uri" {
+			profile, err = trojanURIProfile(client, source.MobileEntries[e], bootstrap)
+		} else {
+			profile, err = singBoxProfile(service, client, source.MobileEntries[e], bootstrap)
+		}
 		return err
 	})
 	defer func() { clear(profile) }()
@@ -74,17 +86,54 @@ func (c *cli) exportMobileProfile(ctx context.Context, args []string) int {
 	return c.writeBinary(profile)
 }
 
-func singBoxProfile(service roster.Service, client roster.MobileClient, entry roster.MobileEntry, bootstrap netip.Addr) ([]byte, error) {
-	u, err := url.Parse(entry.URL)
+func parseMobileEntryURL(raw string) (*url.URL, uint16, error) {
+	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	port := uint64(443)
 	if u.Port() != "" {
 		port, err = strconv.ParseUint(u.Port(), 10, 16)
-		if err != nil {
-			return nil, err
+		if err != nil || port == 0 {
+			return nil, 0, fmt.Errorf("invalid mobile entry port in %q", raw)
 		}
+	}
+	return u, uint16(port), nil
+}
+
+// trojanURIProfile formats a standard Trojan-over-WSS share URI for generic
+// Trojan/Xray clients. Unlike singBoxProfile, it omits mesh DNS and routing
+// rules, so clients resolve external DNS through their own DoH/TCP DNS settings.
+func trojanURIProfile(client roster.MobileClient, entry roster.MobileEntry, bootstrap netip.Addr) ([]byte, error) {
+	u, port, err := parseMobileEntryURL(entry.URL)
+	if err != nil {
+		return nil, err
+	}
+	server := u.Hostname()
+	if bootstrap.IsValid() {
+		server = bootstrap.String()
+	}
+	query := url.Values{}
+	query.Set("security", "tls")
+	query.Set("type", "ws")
+	query.Set("sni", u.Hostname())
+	query.Set("host", u.Host)
+	query.Set("path", u.EscapedPath())
+	query.Set("alpn", "http/1.1")
+	out := url.URL{
+		Scheme:   "trojan",
+		User:     url.User(base64.RawURLEncoding.EncodeToString(client.Secret[:])),
+		Host:     net.JoinHostPort(server, strconv.Itoa(int(port))),
+		RawQuery: query.Encode(),
+		Fragment: client.Name,
+	}
+	return []byte(out.String()), nil
+}
+
+func singBoxProfile(service roster.Service, client roster.MobileClient, entry roster.MobileEntry, bootstrap netip.Addr) ([]byte, error) {
+	u, port, err := parseMobileEntryURL(entry.URL)
+	if err != nil {
+		return nil, err
 	}
 	dns, err := service.Address(entry.Node.NodeID, false, false)
 	if err != nil {
@@ -92,7 +141,7 @@ func singBoxProfile(service roster.Service, client roster.MobileClient, entry ro
 	}
 	outbound := map[string]any{
 		"type": "trojan", "tag": "tam",
-		"server": u.Hostname(), "server_port": port,
+		"server": u.Hostname(), "server_port": uint64(port),
 		"password":  base64.RawURLEncoding.EncodeToString(client.Secret[:]),
 		"tls":       map[string]any{"enabled": true, "server_name": u.Hostname(), "alpn": []string{"http/1.1"}},
 		"transport": map[string]any{"type": "ws", "path": u.EscapedPath(), "headers": map[string]string{"Host": u.Host}},

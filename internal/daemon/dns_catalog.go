@@ -44,6 +44,14 @@ func newMobileDNSCatalog(p *rostersync.Policy) *dnsCatalog {
 	return buildDNSCatalog(p, &visible)
 }
 
+// newEmptyDNSCatalog retains only the authoritative .tam and mesh reverse zone
+// boundaries so profiles without --mesh get local NXDOMAIN without leaking
+// queries externally or exposing any peer names or aliases.
+func newEmptyDNSCatalog(p *rostersync.Policy) *dnsCatalog {
+	var none [256]bool
+	return buildDNSCatalog(p, &none)
+}
+
 func buildDNSCatalog(p *rostersync.Policy, visible *[256]bool) *dnsCatalog {
 	if p == nil {
 		return nil

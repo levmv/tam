@@ -119,8 +119,17 @@ func TestMigrationHints(t *testing.T) {
 		{[]string{"route", "set", "1.2.3.4/32", "--via", "eu"}, "tam route set PREFIX via PEER"},
 		{[]string{"route", "del", "1.2.3.4/32"}, "tam route rm PREFIX"},
 		{[]string{"mobile", "add", "phone", "--entry", "edge"}, "tam mobile profile add"},
+		{[]string{"mobile", "set", "phone", "--exit", "edge"}, "tam mobile profile set"},
 		{[]string{"mobile", "entry", "edge", "--wss-socket", "/a"}, "tam mobile entry set"},
 		{[]string{"mobile", "entry", "set", "edge", "--wss-socket", "none"}, "tam mobile entry rm"},
+		{[]string{"mobile", "entry", "set", "edge", "--exit", "exit-1"}, "tam mobile profile add/set"},
+		{[]string{"mobile", "entry", "set", "edge", "--no-exit"}, "tam mobile profile add/set"},
+		{[]string{"mobile", "profile", "add", "phone", "--entry", "edge"}, "Specify --exit NODE, --mesh, or both"},
+		{[]string{"mobile", "profile", "set", "phone"}, "Expected mobile profile set NAME"},
+		{[]string{"mobile", "profile", "set", "phone", "--exit", "a", "--no-exit"}, "Use either --exit or --no-exit"},
+		{[]string{"mobile", "profile", "set", "phone", "--mesh", "--no-mesh"}, "Use either --mesh or --no-mesh"},
+		{[]string{"mobile", "profile", "set", "phone", "--no-mesh=false"}, "boolean --no-* flags cannot be set to false"},
+		{[]string{"mobile", "profile", "export", "phone", "--format", "xray"}, "Unsupported export format"},
 		{[]string{"admin", "resolve"}, "tam roster resolve"},
 	} {
 		var out, stderr bytes.Buffer
@@ -454,6 +463,10 @@ func TestNetworkRedactsWSSPathsAndSeparatesRelayModes(t *testing.T) {
 				URL:    "wss://mobile.example.net/_secret_mobile_path",
 			},
 		}},
+		MobileClients: []roster.MobileClient{
+			{Name: "friend", Entry: allNode.Ref(), Exit: allNode.Ref(), Mesh: false, Secret: [16]byte{1}, Salt: [16]byte{2}},
+			{Name: "phone", Entry: allNode.Ref(), Exit: allNode.Ref(), Mesh: true, Secret: [16]byte{3}, Salt: [16]byte{4}},
+		},
 	}
 	status := &ctl.Status{NodeID: 1, State: "ready", Peers: []ctl.Peer{{ID: 1, Name: "auto", Self: true}}}
 
@@ -479,14 +492,27 @@ func TestNetworkRedactsWSSPathsAndSeparatesRelayModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawDetailed), "_secret_mesh_path") || strings.Contains(string(rawDetailed), "_secret_mobile_path") {
+	detailedJSON := string(rawDetailed)
+	if strings.Contains(detailedJSON, "_secret_mesh_path") || strings.Contains(detailedJSON, "_secret_mobile_path") {
 		t.Fatalf("node show JSON leaked private WSS path:\n%s", rawDetailed)
+	}
+	for _, want := range []string{
+		`"profiles":["friend","phone"]`,
+		`"profile_details":[{"name":"friend","exit":"all","mesh":false},{"name":"phone","exit":"all","mesh":true}]`,
+	} {
+		if !strings.Contains(detailedJSON, want) {
+			t.Fatalf("node show JSON missing %q:\n%s", want, detailedJSON)
+		}
 	}
 	name := func(id uint8) string { return detailedNodes[id-1].Name }
 	autoCard := renderNodeCard(detailedNodes[0], name, false, time.Now(), false)
+	allCard := renderNodeCard(detailedNodes[1], name, false, time.Now(), false)
 	explicitCard := renderNodeCard(detailedNodes[2], name, false, time.Now(), false)
 	if !strings.Contains(autoCard, "all relays") {
 		t.Fatalf("node card for --all-relays did not show \"all relays\":\n%s", autoCard)
+	}
+	if !strings.Contains(allCard, "friend (exit: all), phone (exit: all, mesh)") {
+		t.Fatalf("node card did not render mobile profile rights:\n%s", allCard)
 	}
 	if !strings.Contains(explicitCard, "only: all") {
 		t.Fatalf("node card for --relays all did not show \"only: all\":\n%s", explicitCard)

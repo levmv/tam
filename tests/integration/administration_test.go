@@ -288,13 +288,20 @@ func TestAdministrationCLI(t *testing.T) {
 	}
 	run(laptop, true, nil, ctl.ExitOK, "admin", "unlock", "--ttl", "1h")
 
+	run(laptop, false, nil, ctl.ExitUsage, "mobile", "entry", "set", "vps-one", "--wss-socket", filepath.Join(first.dir, "mobile.sock"), "--wss-url", "wss://entry.example.test/mobile", "--exit", "vps-one")
 	run(laptop, false, nil, ctl.ExitOK, "mobile", "entry", "set", "vps-one", "--wss-socket", filepath.Join(first.dir, "mobile.sock"), "--wss-url", "wss://entry.example.test/mobile")
-	run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "add", "phone", "--entry", "vps-one")
+	run(laptop, false, nil, ctl.ExitUsage, "mobile", "profile", "add", "phone", "--entry", "vps-one")
+	run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "add", "phone", "--entry", "vps-one", "--mesh")
 	profile := run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "export", "phone")
-	run(laptop, false, nil, ctl.ExitOK, "mobile", "entry", "set", "vps-one", "--exit", "vps-one")
+	run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "set", "phone", "--exit", "vps-one")
 	after := run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "export", "phone")
 	if !bytes.Equal(profile, after) {
-		t.Fatal("changing the exit changed the exported profile")
+		t.Fatal("changing the profile exit changed the exported profile")
+	}
+	run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "set", "phone", "--no-mesh")
+	after = run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "export", "phone")
+	if !bytes.Equal(profile, after) {
+		t.Fatal("changing the profile mesh scope changed the exported profile")
 	}
 	run(laptop, false, nil, ctl.ExitOK, "mobile", "entry", "set", "vps-one", "--wss-url", "wss://new-entry.example.test/mobile")
 	newProfile := run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "export", "phone")
@@ -312,10 +319,21 @@ func TestAdministrationCLI(t *testing.T) {
 	if !bytes.Equal(newProfile, after) {
 		t.Fatal("moving the local socket changed the exported profile")
 	}
+	uri := strings.TrimSpace(string(run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "export", "phone", "--format", "uri", "--server-ip", "203.0.113.10")))
+	if !strings.HasPrefix(uri, "trojan://") || !strings.Contains(uri, "@203.0.113.10:443?") ||
+		!strings.Contains(uri, "sni=new-entry.example.test") || !strings.Contains(uri, "host=new-entry.example.test") ||
+		!strings.Contains(uri, "path=%2Fmobile") || !strings.Contains(uri, "alpn=http%2F1.1") || !strings.HasSuffix(uri, "#phone") {
+		t.Fatalf("unexpected exported trojan URI: %q", uri)
+	}
 	raw = run(laptop, false, nil, ctl.ExitOK, "mobile", "list")
-	if !bytes.Contains(raw, []byte(`"entries":[{"node":"vps-one","exit":"vps-one"}]`)) ||
-		!bytes.Contains(raw, []byte(`"profiles":[{"name":"phone","entry":"vps-one"}]`)) {
-		t.Fatalf("changing the exit did not keep the mobile profile: %s", raw)
+	if !bytes.Contains(raw, []byte(`"entries":[{"node":"vps-one","profiles":1}]`)) ||
+		!bytes.Contains(raw, []byte(`"profiles":[{"name":"phone","entry":"vps-one","exit":"vps-one","mesh":false}]`)) {
+		t.Fatalf("unexpected mobile list output: %s", raw)
+	}
+	run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "set", "phone", "--no-exit")
+	raw = run(laptop, false, nil, ctl.ExitOK, "mobile", "list")
+	if !bytes.Contains(raw, []byte(`"profiles":[{"name":"phone","entry":"vps-one","mesh":false}]`)) {
+		t.Fatalf("disabling exit did not pause the mobile profile: %s", raw)
 	}
 	run(laptop, false, nil, ctl.ExitOK, "mobile", "profile", "rm", "phone")
 	raw = run(laptop, false, nil, ctl.ExitOK, "mobile", "list")

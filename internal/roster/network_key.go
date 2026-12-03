@@ -50,7 +50,7 @@ func (key LocalNetworkKey) OpenSourceKey(context Context, wrapped WrappedKey, li
 	if context.Type != SourceSection || context.Recipient != 0 || context.KeyHash != KeyHash(Key(key.AdminPublic())) {
 		return [32]byte{}, ErrSection
 	}
-	if context.PayloadVersion != SourceVersion {
+	if !supportedSourceVersion(context.PayloadVersion) {
 		return [32]byte{}, ErrVersion
 	}
 	prologue, err := context.Bytes(limits)

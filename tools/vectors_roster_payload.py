@@ -104,7 +104,7 @@ nodes = [
 rights = {"tcp": [[1, 1], [3, 65535]], "udp": [[53, 53]], "echo": True, "exit": True, "lan": True}
 udp_only = {"tcp": [], "udp": [[53, 53]], "echo": False, "exit": False, "lan": False}
 selectors = [{"kind": "group", "group": "friends"}, {"kind": "members"}, {"kind": "node", "node": refs[1]}]
-source = {"payload_version": 3, "nodes": nodes,
+source = {"payload_version": 4, "nodes": nodes,
           "groups": [{"name": "friends", "members": list(refs.values())}], "rules": [
               {"source": selectors[0], "destination": selectors[1], "rights": rights},
               {"source": selectors[1], "destination": {"kind": "node", "node": refs[254]}, "rights": rights},
@@ -113,7 +113,7 @@ source = {"payload_version": 3, "nodes": nodes,
 port_sets = [[[1, 1], [3, 65535]], [[53, 53]]]
 ports_bytes = collection(port_sets, lambda ps: collection(ps, lambda p: u16(p[0]) + u16(p[1])))
 source_dictionary = ports_bytes + u16(2) + u16(1) + u16(2) + u8(7) + u16(0) + u16(2) + u8(0)
-source_bytes = (b"tmas" + u16(3) + collection(nodes, lambda n: local(n) + relay_selection(n["connect_relays"]))
+source_bytes = (b"tmas" + u16(4) + collection(nodes, lambda n: local(n) + relay_selection(n["connect_relays"]))
                 + u16(1) + label("friends") + collection(list(refs.values()), ref) + source_dictionary
                 + u16(3) + u8(0) + label("friends") + u8(1) + u16(1)
                 + u8(1) + u8(2) + ref(refs[254]) + u16(1)

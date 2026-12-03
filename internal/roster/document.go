@@ -126,7 +126,7 @@ func (d *Document) OpenSource(network SourceKeyOpener) (*Source, error) {
 	if !ok {
 		return nil, ErrValue
 	}
-	if info.PayloadVersion != SourceVersion {
+	if !supportedSourceVersion(info.PayloadVersion) {
 		return nil, ErrVersion
 	}
 	section, err := d.readSection(info)
@@ -141,7 +141,7 @@ func (d *Document) OpenSource(network SourceKeyOpener) (*Source, error) {
 		return nil, err
 	}
 	defer clear(plain)
-	return DecodeSource(plain, d.body.Service, d.limits)
+	return decodeSource(plain, info.PayloadVersion, d.body.Service, d.limits)
 }
 
 func (d *Document) OpenView(id uint8, node *keys.Node) (*NodeView, error) {

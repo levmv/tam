@@ -22,14 +22,19 @@ func mobileViews(source roster.Source) map[uint8]*roster.MobileView {
 		hex.Encode(header[:], digest[:])
 		clear(digest[:])
 		id := client.Entry.NodeID
-		byEntry[id] = append(byEntry[id], roster.MobileVerifier{Salt: client.Salt, Digest: roster.MobileDigest(client.Salt, header)})
+		byEntry[id] = append(byEntry[id], roster.MobileVerifier{
+			Salt:   client.Salt,
+			Digest: roster.MobileDigest(client.Salt, header),
+			Exit:   client.Exit,
+			Mesh:   client.Mesh,
+		})
 		clear(header[:])
 	}
 	views := make(map[uint8]*roster.MobileView, len(byEntry))
 	for _, entry := range source.MobileEntries {
 		id := entry.Node.NodeID
 		if verifiers := byEntry[id]; len(verifiers) != 0 {
-			views[id] = &roster.MobileView{MobileListener: entry.MobileListener, Exit: entry.Exit, Verifiers: verifiers}
+			views[id] = &roster.MobileView{MobileListener: entry.MobileListener, Verifiers: verifiers}
 		}
 	}
 	return views

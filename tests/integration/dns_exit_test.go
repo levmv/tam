@@ -253,6 +253,11 @@ func startDNSUpstream(t *testing.T, address string) (<-chan struct{}, chan struc
 
 func startDNSUpstreamFor(t *testing.T, address string, ipv4 [4]byte) (<-chan struct{}, chan struct{}) {
 	t.Helper()
+	return startDNSUpstreamObserved(t, address, ipv4, nil)
+}
+
+func startDNSUpstreamObserved(t *testing.T, address string, ipv4 [4]byte, onQuery func(string)) (<-chan struct{}, chan struct{}) {
+	t.Helper()
 	udp, err := net.ListenPacket("udp4", address)
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +275,9 @@ func startDNSUpstreamFor(t *testing.T, address string, ipv4 [4]byte) (<-chan str
 			return nil
 		}
 		q := in.Questions[0]
+		if onQuery != nil {
+			onQuery(strings.ToLower(q.Name.String()))
+		}
 		out := dnsmessage.Message{Header: dnsmessage.Header{ID: in.ID, Response: true, AuthenticData: true,
 			RecursionDesired: in.RecursionDesired, RecursionAvailable: true, CheckingDisabled: in.CheckingDisabled}, Questions: in.Questions}
 		resource := func(name dnsmessage.Name, body dnsmessage.ResourceBody) dnsmessage.Resource {

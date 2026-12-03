@@ -624,7 +624,7 @@ func helpRegistry() map[string]helpDoc {
 			subcommands: []subcommandSummary{
 				{"list", "List all mobile entries and profiles"},
 				{"entry", "Configure or remove a node's mobile entry listener"},
-				{"profile", "Add, export or remove mobile client profiles"},
+				{"profile", "Add, update, export or remove mobile client profiles"},
 			},
 		},
 		"mobile list": {
@@ -632,7 +632,7 @@ func helpRegistry() map[string]helpDoc {
 			scope:       "admin",
 			summary:     "List all mobile entries and client profiles",
 			usage:       []string{"tam mobile list"},
-			description: "Lists every configured mobile entry with its selected exit, followed by all client profiles.",
+			description: "Lists every configured mobile entry, followed by all client profiles with their entry, selected exit, and mesh access.",
 		},
 		"mobile entry": {
 			path:        "mobile entry",
@@ -650,9 +650,9 @@ func helpRegistry() map[string]helpDoc {
 			scope:       "admin",
 			summary:     "Create or update a mobile entry on a node",
 			usage:       []string{"tam mobile entry set NODE [FLAGS]"},
-			description: "Creates or updates the Trojan/WSS mobile entry on NODE. --wss-socket and --wss-url are required only when creating the entry; later edits can change just --exit, --no-exit, --wss-url or --wss-socket.",
+			description: "Creates or updates the Trojan/WSS mobile entry listener on NODE. --wss-socket and --wss-url are required only when creating the entry; later edits can change either one. Internet exits and mesh access are configured per profile with mobile profile add/set.",
 			flags:       registerMobileEntryFlags,
-			examples:    []string{"tam mobile entry set edge-1 --wss-socket /var/lib/tam-wss/mobile.sock --wss-url wss://entry.example.net/_tam-mobile --exit exit-1", "tam mobile entry set edge-1 --exit exit-2", "tam mobile entry set edge-1 --no-exit"},
+			examples:    []string{"tam mobile entry set edge-1 --wss-socket /var/lib/tam-wss/mobile.sock --wss-url wss://entry.example.net/_tam-mobile"},
 		},
 		"mobile entry rm": {
 			path:        "mobile entry rm",
@@ -665,12 +665,13 @@ func helpRegistry() map[string]helpDoc {
 		"mobile profile": {
 			path:        "mobile profile",
 			scope:       "admin",
-			summary:     "Add, export or remove mobile client profiles",
-			usage:       []string{"tam mobile profile <add | export | rm> ..."},
-			description: "Manages mobile Trojan/WSS client profiles.",
+			summary:     "Add, update, export or remove mobile client profiles",
+			usage:       []string{"tam mobile profile <add | set | export | rm> ..."},
+			description: "Manages mobile Trojan/WSS client profiles and their per-profile internet exit and mesh TCP access.",
 			subcommands: []subcommandSummary{
 				{"add", "Create a mobile client profile on an existing entry"},
-				{"export", "Print a sing-box JSON configuration to stdout"},
+				{"set", "Update a mobile profile's exit or mesh access without rotating its secret"},
+				{"export", "Print a sing-box JSON config or trojan:// URI to stdout"},
 				{"rm", "Remove a mobile client profile and revoke its password"},
 			},
 		},
@@ -678,20 +679,29 @@ func helpRegistry() map[string]helpDoc {
 			path:        "mobile profile add",
 			scope:       "admin",
 			summary:     "Create a mobile client profile",
-			usage:       []string{"tam mobile profile add NAME --entry NODE"},
-			description: "Creates a new mobile profile NAME with a unique secret attached to the mobile entry on NODE.",
+			usage:       []string{"tam mobile profile add NAME --entry NODE [--exit NODE] [--mesh]"},
+			description: "Creates a new mobile profile NAME with a unique secret attached to the mobile entry on NODE. Specify --exit NODE for internet egress, --mesh for the entry's outbound TCP grants and .tam DNS, or both.",
 			flags:       registerMobileProfileAddFlags,
-			examples:    []string{"tam mobile profile add phone --entry edge-1"},
+			examples:    []string{"tam mobile profile add phone --entry edge-1 --exit exit-1 --mesh", "tam mobile profile add friend --entry edge-1 --exit exit-1", "tam mobile profile add home-only --entry edge-1 --mesh"},
+		},
+		"mobile profile set": {
+			path:        "mobile profile set",
+			scope:       "admin",
+			summary:     "Update a mobile profile's exit or mesh access",
+			usage:       []string{"tam mobile profile set NAME [--exit NODE | --no-exit] [--mesh | --no-mesh]"},
+			description: "Updates a mobile profile's internet exit or mesh access without rotating its secret or requiring re-export. Switching or disabling the exit closes active internet streams through the previous exit; disabling --mesh closes active mesh streams. Disabling both puts the profile on pause until re-enabled.",
+			flags:       registerMobileProfileSetFlags,
+			examples:    []string{"tam mobile profile set phone --exit exit-2", "tam mobile profile set phone --no-exit", "tam mobile profile set friend --no-mesh"},
 		},
 		"mobile profile export": {
 			path:        "mobile profile export",
 			scope:       "admin",
-			summary:     "Export a sing-box JSON profile to stdout",
-			usage:       []string{"tam mobile profile export NAME [--server-ip IP]"},
-			description: "Writes a complete sing-box configuration JSON containing the profile's password directly to stdout. Changing the entry's exit later does not require re-exporting.",
+			summary:     "Export a mobile profile to stdout",
+			usage:       []string{"tam mobile profile export NAME [--format sing-box|uri] [--server-ip IP]"},
+			description: "Writes either a complete sing-box JSON configuration (default) or a standard trojan:// WebSocket share URI (--format uri) containing the profile's password directly to stdout. Generic trojan:// clients do not receive tam's .tam DNS routing and should use DoH or TCP DNS. Changing the profile's exit or mesh access later does not require re-exporting.",
 			flags:       registerMobileExportFlags,
-			scriptNote:  "Writes raw sing-box JSON to stdout (not wrapped in a ctl envelope). Handle output as a secret.",
-			examples:    []string{"tam mobile profile export phone > phone.json"},
+			scriptNote:  "Writes raw sing-box JSON or a single trojan:// URI line to stdout (not wrapped in a ctl envelope). Handle output as a secret.",
+			examples:    []string{"tam mobile profile export phone > phone.json", "tam mobile profile export friend --format uri"},
 		},
 		"mobile profile rm": {
 			path:        "mobile profile rm",
@@ -1037,6 +1047,7 @@ func registerAllowAddFlags(fs *flag.FlagSet)         { new(allowFlags).register(
 func registerAllowRmFlags(fs *flag.FlagSet)          { new(allowFlags).register(fs, true) }
 func registerMobileEntryFlags(fs *flag.FlagSet)      { new(mobileEntryFlags).register(fs) }
 func registerMobileProfileAddFlags(fs *flag.FlagSet) { new(mobileProfileAddFlags).register(fs) }
+func registerMobileProfileSetFlags(fs *flag.FlagSet) { new(mobileProfileSetFlags).register(fs) }
 func registerMobileExportFlags(fs *flag.FlagSet)     { new(mobileExportFlags).register(fs) }
 func registerResolveFlags(fs *flag.FlagSet)          { new(resolveFlags).register(fs) }
 func registerAdminUnlockFlags(fs *flag.FlagSet)      { new(adminUnlockFlags).register(fs) }

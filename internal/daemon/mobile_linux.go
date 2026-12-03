@@ -62,12 +62,20 @@ type mobileListener struct {
 }
 
 type mobilePolicy struct {
-	policy  *node.Policy
-	entry   *roster.MobileView
-	catalog *dnsCatalog
-	path    string
-	dns4    netip.Addr
-	dns6    netip.Addr
+	policy      *node.Policy
+	entry       *roster.MobileView
+	meshCatalog *dnsCatalog
+	exitCatalog *dnsCatalog
+	path        string
+	dns4        netip.Addr
+	dns6        netip.Addr
+}
+
+func (p *mobilePolicy) catalogFor(cred roster.MobileVerifier) *dnsCatalog {
+	if cred.Mesh {
+		return p.meshCatalog
+	}
+	return p.exitCatalog
 }
 
 type mobileConn struct {
@@ -80,18 +88,31 @@ type mobileConn struct {
 	active     bool
 }
 
+func findMobileVerifier(verifiers []roster.MobileVerifier, credential roster.MobileVerifier) (roster.MobileVerifier, bool) {
+	for _, verifier := range verifiers {
+		if verifier.Salt == credential.Salt && verifier.Digest == credential.Digest {
+			return verifier, true
+		}
+	}
+	return roster.MobileVerifier{}, false
+}
+
 func (c *mobileConn) allowed(p *mobilePolicy) bool {
-	if p == nil || !slices.Contains(p.entry.Verifiers, c.credential) {
+	if p == nil {
+		return false
+	}
+	verifier, ok := findMobileVerifier(p.entry.Verifiers, c.credential)
+	if !ok || !verifier.Mesh && verifier.Exit.NodeID == 0 {
 		return false
 	}
 	if c.peer == (roster.NodeRef{}) {
 		return true // The authenticated worker has not picked a destination yet.
 	}
 	if c.port == 0 {
-		// Changing exits preserves streams still authorized on their old exit.
-		return p.entry.Exit.NodeID != 0 && proxyGranted(p.policy, c.peer, false)&proxyInternet != 0
+		// Switching a profile's exit closes streams through the previous exit.
+		return verifier.Exit == c.peer && proxyGranted(p.policy, c.peer, false)&proxyInternet != 0
 	}
-	return mobilePortAllowed(p.policy, c.peer, c.port)
+	return verifier.Mesh && mobilePortAllowed(p.policy, c.peer, c.port)
 }
 
 func mobilePortAllowed(p *node.Policy, peer roster.NodeRef, port uint16) bool {
@@ -121,7 +142,15 @@ func (r *mobileRuntime) sync(p *node.Policy, ready bool, now node.Time) {
 			id := p.View.Self.Identity.NodeID
 			v4, _ := p.Service.Address(id, false, false)
 			v6, _ := p.Service.Address(id, true, false)
-			r.state = &mobilePolicy{policy: p, entry: entry, catalog: newMobileDNSCatalog(p), path: u.EscapedPath(), dns4: v4, dns6: v6}
+			r.state = &mobilePolicy{
+				policy:      p,
+				entry:       entry,
+				meshCatalog: newMobileDNSCatalog(p),
+				exitCatalog: newEmptyDNSCatalog(p),
+				path:        u.EscapedPath(),
+				dns4:        v4,
+				dns6:        v6,
+			}
 		}
 		for c := range r.conns {
 			if r.state == nil || prev == nil || prev.entry.MobileListener != r.state.entry.MobileListener || c.dns || !c.allowed(r.state) {
@@ -249,15 +278,18 @@ func (r *mobileRuntime) authenticate(c *mobileConn, header [56]byte) *mobilePoli
 	if !r.canAccept() || c.ctx.Err() != nil {
 		return nil
 	}
+	var matched roster.MobileVerifier
+	var found bool
 	for _, verifier := range r.state.entry.Verifiers {
 		digest := roster.MobileDigest(verifier.Salt, header)
 		if subtle.ConstantTimeCompare(verifier.Digest[:], digest[:]) == 1 {
-			c.credential = verifier
+			matched, found = verifier, true
 		}
 	}
-	if c.credential == (roster.MobileVerifier{}) {
+	if !found || !matched.Mesh && matched.Exit.NodeID == 0 {
 		return nil
 	}
+	c.credential = matched
 	return r.state
 }
 
@@ -280,7 +312,7 @@ func (r *mobileRuntime) serve(c *mobileConn, conn net.Conn) {
 	}
 	if state.dnsTarget(target) || cmd == proxy.TrojanDNS && target.Address.IsUnspecified() && target.Port == 0 {
 		if r.register(c, state, roster.NodeRef{}, 0, true) && r.activate(c, state) {
-			r.serveDNS(c.ctx, conn, state, cmd)
+			r.serveDNS(c.ctx, conn, state, c.credential, cmd)
 		}
 		return
 	}
@@ -324,29 +356,35 @@ func (r *mobileRuntime) activate(c *mobileConn, state *mobilePolicy) bool {
 func (r *mobileRuntime) open(ctx context.Context, c *mobileConn, state *mobilePolicy, target proxy.Target) *net.TCPConn {
 	p := state.policy
 	ip := target.Address
-	if target.Name != "" {
-		name := target.Name + "."
-		id := state.catalog.aliases[name]
-		if meshDNSName(name) {
-			id = state.catalog.nodeID(name)
-			if id == 0 {
-				return nil
+	if c.credential.Mesh {
+		if target.Name != "" {
+			name := target.Name + "."
+			id := state.meshCatalog.aliases[name]
+			if meshDNSName(name) {
+				id = state.meshCatalog.nodeID(name)
+				if id == 0 {
+					return nil
+				}
+			}
+			if id != 0 {
+				ip = netip.AddrFrom4(state.meshCatalog.v4[id])
 			}
 		}
-		if id != 0 {
-			ip = netip.AddrFrom4(state.catalog.v4[id])
+		if id, ok := p.Service.NodeAddress(ip, false); ok {
+			peer := proxyGrant(p.View.Outbound, id).Node
+			if peer.NodeID == 0 || !r.register(c, state, peer, target.Port, false) {
+				return nil
+			}
+			conn, _ := dialMeshTCP(ctx, p, netip.AddrPortFrom(ip, target.Port))
+			return conn
 		}
-	}
-	if id, ok := p.Service.NodeAddress(ip, false); ok {
-		peer := proxyGrant(p.View.Outbound, id).Node
-		if peer.NodeID == 0 || !r.register(c, state, peer, target.Port, false) {
+	} else if ip.IsValid() {
+		if _, ok := p.Service.NodeAddress(ip, false); ok {
 			return nil
 		}
-		conn, _ := dialMeshTCP(ctx, p, netip.AddrPortFrom(ip, target.Port))
-		return conn
 	}
 
-	exit := state.entry.Exit
+	exit := c.credential.Exit
 	if exit.NodeID == 0 || !r.register(c, state, exit, 0, false) {
 		return nil
 	}
@@ -366,10 +404,10 @@ func (r *mobileRuntime) open(ctx context.Context, c *mobileConn, state *mobilePo
 		}
 		return dialAddress(ctx, addr).value
 	}
-	if proxy.MeshName(target.Name) {
+	if state.exitCatalog.ownsZone(target.Name + ".") {
 		return nil
 	}
-	key := r.dnsRoute(ctx, state)
+	key := r.dnsRoute(ctx, state, c.credential)
 	if !key.remote.IsValid() && key.servers == nil {
 		return nil
 	}

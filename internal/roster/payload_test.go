@@ -16,7 +16,7 @@ func TestPayloadDictionariesPreserveMeaningAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire, err := decodeSourceRecord(b, MaxSourceBytes)
+	wire, err := decodeSourceRecord(b, SourceVersion, MaxSourceBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

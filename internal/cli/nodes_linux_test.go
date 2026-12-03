@@ -59,10 +59,14 @@ func TestApproveNodeWithGroups(t *testing.T) {
 		t.Fatalf("reissuing changed the approved policy: %t, %v", changed, err)
 	}
 	old := f.Source.Nodes[1].Identity.Ref()
-	client := roster.MobileClient{Name: "phone", Entry: old, Secret: [16]byte{1}, Salt: [16]byte{2}}
-	f.Source.MobileEntries = []roster.MobileEntry{{Node: old, Exit: old,
-		MobileListener: roster.MobileListener{Socket: "/run/tam/mobile.sock", URL: "wss://server.example.test/mobile"}}}
-	f.Source.MobileClients = []roster.MobileClient{client}
+	entryNode := f.Source.Nodes[0].Identity.Ref()
+	client := roster.MobileClient{Name: "phone", Entry: old, Exit: old, Mesh: true, Secret: [16]byte{1}, Salt: [16]byte{2}}
+	other := roster.MobileClient{Name: "friend", Entry: entryNode, Exit: old, Mesh: false, Secret: [16]byte{3}, Salt: [16]byte{4}}
+	f.Source.MobileEntries = []roster.MobileEntry{
+		{Node: entryNode, MobileListener: roster.MobileListener{Socket: "/run/tam/mobile-a.sock", URL: "wss://a.example.test/mobile"}},
+		{Node: old, MobileListener: roster.MobileListener{Socket: "/run/tam/mobile.sock", URL: "wss://server.example.test/mobile"}},
+	}
+	f.Source.MobileClients = []roster.MobileClient{other, client}
 	f.Source.DNSAliases = []roster.DNSAlias{{Name: "app.example.net", Node: old}}
 	if replacement, changed, err := approve(newRequest(3), []string{"trusted"}, true); replacement != id || !changed || err != nil {
 		t.Fatalf("replacement returned %d, %t, %v", replacement, changed, err)
@@ -73,13 +77,27 @@ func TestApproveNodeWithGroups(t *testing.T) {
 			t.Fatalf("replacement lost membership in %s", group.Name)
 		}
 	}
-	replacement := f.Source.MobileClients[0]
-	if replacement.Entry != ref || replacement.Secret == client.Secret || replacement.Salt == client.Salt ||
-		f.Source.MobileEntries[0].Exit != ref {
-		t.Fatal("replacement left an old entry credential or exit identity")
+	replacedFriend, replacedPhone := f.Source.MobileClients[0], f.Source.MobileClients[1]
+	if replacedPhone.Entry != ref || replacedPhone.Exit != ref || !replacedPhone.Mesh ||
+		replacedPhone.Secret == client.Secret || replacedPhone.Salt == client.Salt {
+		t.Fatal("replacement left an old entry credential, exit identity, or lost mesh scope")
+	}
+	if replacedFriend.Entry != entryNode || replacedFriend.Exit != ref || replacedFriend.Mesh ||
+		replacedFriend.Secret != other.Secret || replacedFriend.Salt != other.Salt {
+		t.Fatal("replacing an exit node did not retarget another entry's profile without rotating its secret")
 	}
 	if _, err := acl.Compile(f.Service, f.Source, roster.DefaultLimits()); err != nil {
 		t.Fatalf("replacement left stale service settings: %v", err)
+	}
+	removeNode(&f.Service, &f.Source, 1)
+	if len(f.Source.MobileEntries) != 1 || len(f.Source.MobileClients) != 1 {
+		t.Fatalf("removing replaced node left stale mobile entries/clients: %+v %+v", f.Source.MobileEntries, f.Source.MobileClients)
+	}
+	if f.Source.MobileClients[0].Exit != (roster.NodeRef{}) || f.Source.MobileClients[0].Mesh {
+		t.Fatalf("removing exit node did not clear profile exit: %+v", f.Source.MobileClients[0])
+	}
+	if _, err := acl.Compile(f.Service, f.Source, roster.DefaultLimits()); err != nil {
+		t.Fatalf("removing exit node left an uncompilable roster: %v", err)
 	}
 }
 

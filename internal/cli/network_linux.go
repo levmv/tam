@@ -69,11 +69,17 @@ type endpointSummary struct {
 	OverlapUntil int64            `json:"envelope_overlap_until,omitempty"`
 }
 
+type mobileEntryProfile struct {
+	Name string `json:"name"`
+	Exit string `json:"exit,omitempty"`
+	Mesh bool   `json:"mesh"`
+}
+
 type mobileEntryDetail struct {
-	Socket   string   `json:"socket"`
-	Host     string   `json:"host"`
-	Exit     string   `json:"exit,omitempty"`
-	Profiles []string `json:"profiles,omitempty"`
+	Socket         string               `json:"socket"`
+	Host           string               `json:"host"`
+	Profiles       []string             `json:"profiles,omitempty"`
+	ProfileDetails []mobileEntryProfile `json:"profile_details,omitempty"`
 }
 
 type networkNode struct {
@@ -114,13 +120,15 @@ type dnsSummaryRow struct {
 }
 
 type mobileEntrySummaryRow struct {
-	Node string `json:"node"`
-	Exit string `json:"exit,omitempty"`
+	Node     string `json:"node"`
+	Profiles int    `json:"profiles"`
 }
 
 type mobileProfileSummaryRow struct {
 	Name  string `json:"name"`
 	Entry string `json:"entry"`
+	Exit  string `json:"exit,omitempty"`
+	Mesh  bool   `json:"mesh"`
 }
 
 type networkDashboard struct {
@@ -246,12 +254,14 @@ func buildNetworkNodes(status *ctl.Status, service roster.Service, source *roste
 			if idx, ok := mobileEntryIndex(source, id); ok {
 				me := source.MobileEntries[idx]
 				detail := &mobileEntryDetail{Socket: me.Socket, Host: wssHost(me.URL)}
-				if me.Exit != (roster.NodeRef{}) {
-					detail.Exit = mobileNodeName(source, me.Exit)
-				}
 				for _, client := range source.MobileClients {
 					if client.Entry == ref {
+						profile := mobileEntryProfile{Name: client.Name, Mesh: client.Mesh}
+						if client.Exit != (roster.NodeRef{}) {
+							profile.Exit = mobileNodeName(source, client.Exit)
+						}
 						detail.Profiles = append(detail.Profiles, client.Name)
+						detail.ProfileDetails = append(detail.ProfileDetails, profile)
 					}
 				}
 				row.MobileEntry = detail
@@ -346,17 +356,22 @@ func (c *cli) networkCommand(ctx context.Context, args []string) int {
 	for _, a := range snap.source.DNSAliases {
 		aliases = append(aliases, dnsSummaryRow{Name: a.Name, Node: memberName(snap.source, a.Node)})
 	}
-	entries := make([]mobileEntrySummaryRow, 0, len(snap.source.MobileEntries))
-	for _, e := range snap.source.MobileEntries {
-		row := mobileEntrySummaryRow{Node: mobileNodeName(snap.source, e.Node)}
-		if e.Exit != (roster.NodeRef{}) {
-			row.Exit = mobileNodeName(snap.source, e.Exit)
-		}
-		entries = append(entries, row)
-	}
+	profileCounts := make(map[roster.NodeRef]int, len(snap.source.MobileEntries))
 	profiles := make([]mobileProfileSummaryRow, 0, len(snap.source.MobileClients))
 	for _, cl := range snap.source.MobileClients {
-		profiles = append(profiles, mobileProfileSummaryRow{Name: cl.Name, Entry: mobileNodeName(snap.source, cl.Entry)})
+		profileCounts[cl.Entry]++
+		row := mobileProfileSummaryRow{Name: cl.Name, Entry: mobileNodeName(snap.source, cl.Entry), Mesh: cl.Mesh}
+		if cl.Exit != (roster.NodeRef{}) {
+			row.Exit = mobileNodeName(snap.source, cl.Exit)
+		}
+		profiles = append(profiles, row)
+	}
+	entries := make([]mobileEntrySummaryRow, 0, len(snap.source.MobileEntries))
+	for _, e := range snap.source.MobileEntries {
+		entries = append(entries, mobileEntrySummaryRow{
+			Node:     mobileNodeName(snap.source, e.Node),
+			Profiles: profileCounts[e.Node],
+		})
 	}
 
 	dash := networkDashboard{
@@ -492,11 +507,7 @@ func renderNetworkDashboard(dash networkDashboard, color bool) string {
 	if len(dash.MobileEntries) != 0 || len(dash.MobileProfiles) != 0 {
 		var entryDesc []string
 		for _, e := range dash.MobileEntries {
-			if e.Exit != "" {
-				entryDesc = append(entryDesc, e.Node+" -> "+e.Exit)
-			} else {
-				entryDesc = append(entryDesc, e.Node+" (mesh only)")
-			}
+			entryDesc = append(entryDesc, e.Node)
 		}
 		fmt.Fprintf(summary, "  Mobile\t%d %s (%s), %d %s\n",
 			len(dash.MobileEntries), plural(len(dash.MobileEntries), "entry", "entries"), strings.Join(entryDesc, ", "),
@@ -626,8 +637,15 @@ func renderNodeCard(n networkNode, name func(uint8) string, liveUnavailable bool
 		if me.Host != "" {
 			fmt.Fprintf(mt, "  Host\t%s (path hidden)\n", me.Host)
 		}
-		fmt.Fprintf(mt, "  Exit\t%s\n", cmp.Or(me.Exit, "— (mesh only)"))
-		fmt.Fprintf(mt, "  Profiles\t%s\n", cmp.Or(strings.Join(me.Profiles, ", "), "—"))
+		if len(me.ProfileDetails) != 0 {
+			profiles := make([]string, 0, len(me.ProfileDetails))
+			for _, p := range me.ProfileDetails {
+				profiles = append(profiles, fmt.Sprintf("%s (%s)", p.Name, formatMobileRights(p.Exit, p.Mesh)))
+			}
+			fmt.Fprintf(mt, "  Profiles\t%s\n", strings.Join(profiles, ", "))
+		} else {
+			fmt.Fprintf(mt, "  Profiles\t%s\n", cmp.Or(strings.Join(me.Profiles, ", "), "—"))
+		}
 		_ = mt.Flush()
 	}
 

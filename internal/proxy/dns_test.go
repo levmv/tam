@@ -38,21 +38,24 @@ func TestDNSRecordsFilteringAndLimits(t *testing.T) {
 		many[i] = dnsRR("ExAmPlE.org.", dnsmessage.TypeA, &dnsmessage.AResource{A: [4]byte{93, 184, 216, byte(i + 1)}})
 	}
 	many = append(many, dnsRR("other.org.", dnsmessage.TypeA, &dnsmessage.AResource{A: [4]byte{1, 1, 1, 1}}), dnsRR("example.org.", dnsmessage.TypeAAAA, &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2001:db8::1").As16()}))
-	if addrs, alias, err := dnsRecords(many, "example.org", dnsmessage.TypeA); err != nil || alias != "" || len(addrs) != maxDNSAddressesPerAnswer {
+	if addrs, alias, err := dnsRecords(many, "example.org", dnsmessage.TypeA, nil); err != nil || alias != "" || len(addrs) != maxDNSAddressesPerAnswer {
 		t.Fatalf("got addrs=%d alias=%q err=%v", len(addrs), alias, err)
 	}
-	if v6, alias, err := dnsRecords([]dnsmessage.Resource{dnsRR("v6.example.org.", dnsmessage.TypeAAAA, &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("::ffff:93.184.216.34").As16()})}, "v6.example.org", dnsmessage.TypeAAAA); err != nil || alias != "" || !slices.Equal(v6, []netip.Addr{netip.MustParseAddr("93.184.216.34")}) {
+	if v6, alias, err := dnsRecords([]dnsmessage.Resource{dnsRR("v6.example.org.", dnsmessage.TypeAAAA, &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("::ffff:93.184.216.34").As16()})}, "v6.example.org", dnsmessage.TypeAAAA, nil); err != nil || alias != "" || !slices.Equal(v6, []netip.Addr{netip.MustParseAddr("93.184.216.34")}) {
 		t.Fatalf("unexpected AAAA unmap: addrs=%v alias=%q err=%v", v6, alias, err)
 	}
+	blocked := []string{"0.77.10.in-addr.arpa.", "9.8.7.6.5.4.3.2.1.0.d.f.ip6.arpa."}
 	for _, tc := range []struct {
 		records []dnsmessage.Resource
 		wantErr error
 	}{
 		{[]dnsmessage.Resource{dnsCNAME("evil.example.org.", "home.tam.")}, ErrDNSPolicy},
+		{[]dnsmessage.Resource{dnsCNAME("rev4.example.org.", "2.0.77.10.in-addr.arpa.")}, ErrDNSPolicy},
+		{[]dnsmessage.Resource{dnsCNAME("rev6.example.org.", "1.0.0.0.9.8.7.6.5.4.3.2.1.0.d.f.ip6.arpa.")}, ErrDNSPolicy},
 		{[]dnsmessage.Resource{dnsCNAME("a.example.org.", "b.example.org."), dnsCNAME("a.example.org.", "c.example.org.")}, errDNS},
 		{[]dnsmessage.Resource{dnsCNAME("a.example.org.", "b.example.org."), dnsRR("a.example.org.", dnsmessage.TypeA, &dnsmessage.AResource{A: [4]byte{93, 184, 216, 34}})}, errDNS},
 	} {
-		if _, _, err := dnsRecords(tc.records, strings.TrimSuffix(tc.records[0].Header.Name.String(), "."), dnsmessage.TypeA); !errors.Is(err, tc.wantErr) {
+		if _, _, err := dnsRecords(tc.records, strings.TrimSuffix(tc.records[0].Header.Name.String(), "."), dnsmessage.TypeA, blocked); !errors.Is(err, tc.wantErr) {
 			t.Fatalf("err = %v, want %v", err, tc.wantErr)
 		}
 	}
@@ -134,6 +137,8 @@ func TestLookupCNAMEChainPolicyAndTCPFallback(t *testing.T) {
 			return dnsReply(t, dnsmessage.Header{ID: q.ID, Response: true, Truncated: true}, q.Questions)
 		case "evil.example.org.":
 			return dnsReply(t, h, q.Questions, dnsCNAME("evil.example.org.", "node.tam."))
+		case "rev.example.org.":
+			return dnsReply(t, h, q.Questions, dnsCNAME("rev.example.org.", "2.0.77.10.in-addr.arpa."))
 		case "loop.example.org.":
 			return dnsReply(t, h, q.Questions, dnsCNAME("loop.example.org.", "loop.example.org."))
 		case "missing.example.org.":
@@ -150,11 +155,14 @@ func TestLookupCNAMEChainPolicyAndTCPFallback(t *testing.T) {
 	if addrs, err := Lookup(t.Context(), dial, servers, "chain.example.org", false); err != nil || !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("93.184.216.34")}) {
 		t.Fatalf("chain lookup failed: addrs=%v err=%v", addrs, err)
 	}
+	blocked := []string{"0.77.10.in-addr.arpa.", "9.8.7.6.5.4.3.2.1.0.d.f.ip6.arpa."}
 	for name, wantErr := range map[string]error{
 		"home.tam": ErrDNSPolicy, "evil.example.org": ErrDNSPolicy,
-		"loop.example.org": errDNS, "h0.example.org": errDNS, "missing.example.org": errDNS,
+		"2.0.77.10.in-addr.arpa": ErrDNSPolicy, "rev.example.org": ErrDNSPolicy,
+		"1.0.0.0.9.8.7.6.5.4.3.2.1.0.d.f.ip6.arpa": ErrDNSPolicy,
+		"loop.example.org":                         errDNS, "h0.example.org": errDNS, "missing.example.org": errDNS,
 	} {
-		if _, err := Lookup(t.Context(), dial, servers, name, false); !errors.Is(err, wantErr) {
+		if _, err := Lookup(t.Context(), dial, servers, name, false, blocked...); !errors.Is(err, wantErr) {
 			t.Fatalf("%s returned %v, want %v", name, err, wantErr)
 		}
 	}

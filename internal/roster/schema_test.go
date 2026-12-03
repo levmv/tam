@@ -256,3 +256,256 @@ func TestExitIPv6CodecRoundTrip(t *testing.T) {
 		t.Fatalf("view round-trip lost ExitIPv6: self=%+v peer=%+v", decodedView.Self.Functions, decodedView.Peers[0])
 	}
 }
+
+func TestMobileScopeCodecAndLegacyMigration(t *testing.T) {
+	f := testFixture(t, 3)
+	ref := func(i int) NodeRef { return f.source.Nodes[i].Identity.Ref() }
+	listener := MobileListener{Socket: "/run/tam/mobile.sock", URL: "wss://entry.example.test/mobile"}
+	f.source.MobileEntries = []MobileEntry{{Node: ref(0), MobileListener: listener}}
+	f.source.MobileClients = []MobileClient{
+		{Name: "friend", Entry: ref(0), Exit: ref(1), Mesh: false, Secret: [16]byte{1}, Salt: [16]byte{11}},
+		{Name: "home", Entry: ref(0), Mesh: true, Secret: [16]byte{2}, Salt: [16]byte{12}},
+		{Name: "paused", Entry: ref(0), Secret: [16]byte{3}, Salt: [16]byte{13}},
+		{Name: "phone", Entry: ref(0), Exit: ref(2), Mesh: true, Secret: [16]byte{4}, Salt: [16]byte{14}},
+	}
+	limits := DefaultLimits()
+	rawSource, err := EncodeSource(f.source, f.service, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedSource, err := DecodeSource(rawSource, f.service, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decodedSource.PayloadVersion != SourceVersion || len(decodedSource.MobileClients) != len(f.source.MobileClients) {
+		t.Fatalf("unexpected decoded v4 source: %+v", decodedSource)
+	}
+	for i, want := range f.source.MobileClients {
+		if got := decodedSource.MobileClients[i]; got != want {
+			t.Fatalf("client %d mismatch: got %+v want %+v", i, got, want)
+		}
+	}
+
+	// Verify NodeServices v2 mobile round-trip and unchanged tag 0 for DNS-only modules.
+	view := f.views[0]
+	dnsOnly, err := EncodeNodeServices(NodeServices{DNSAliases: []DNSAlias{{Name: "app.example.net", Node: ref(0)}}}, view, f.service, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dnsOnly[len(dnsOnly)-1] != 0 {
+		t.Fatalf("DNS-only NodeServices did not preserve mobile tag 0: got %d", dnsOnly[len(dnsOnly)-1])
+	}
+	mobileView := &MobileView{
+		MobileListener: listener,
+		Verifiers: []MobileVerifier{
+			{Salt: [16]byte{11}, Digest: Key{1}, Exit: ref(1), Mesh: false},
+			{Salt: [16]byte{12}, Digest: Key{2}, Mesh: true},
+			{Salt: [16]byte{13}, Digest: Key{3}},
+			{Salt: [16]byte{14}, Digest: Key{4}, Exit: ref(2), Mesh: true},
+		},
+	}
+	rawServices, err := EncodeNodeServices(NodeServices{Mobile: mobileView}, view, f.service, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedServices, err := decodeNodeServices(rawServices, view, f.service, limits)
+	if err != nil || decodedServices.Mobile == nil || len(decodedServices.Mobile.Verifiers) != len(mobileView.Verifiers) {
+		t.Fatalf("NodeServices v2 round-trip failed: %v %+v", err, decodedServices)
+	}
+	for i, want := range mobileView.Verifiers {
+		if got := decodedServices.Mobile.Verifiers[i]; got != want {
+			t.Fatalf("verifier %d mismatch: got %+v want %+v", i, got, want)
+		}
+	}
+
+	// Duplicate (Salt, Digest) with differing scope must be rejected.
+	dup := *mobileView
+	dup.Verifiers = []MobileVerifier{
+		{Salt: [16]byte{11}, Digest: Key{1}, Exit: ref(1), Mesh: false},
+		{Salt: [16]byte{11}, Digest: Key{1}, Exit: ref(2), Mesh: true},
+	}
+	if err := validateMobileView(dup, f.service); err != ErrValue {
+		t.Fatalf("duplicate verifier credential accepted: %v", err)
+	}
+
+	// Reserved flag bits and mobileFlagExit with zero NodeRef must be rejected
+	// even when all other fields (Salt, Digest, Secret) are valid.
+	validSalt := bytes.Repeat([]byte{7}, 16)
+	validDigest := bytes.Repeat([]byte{8}, 32)
+	for _, badFlags := range []byte{4, mobileFlagExit} {
+		raw, err := encodeBinary(limits.Module, func(w *codecWriter) {
+			w.raw([]byte("tmx\x00"))
+			w.u16(NodeServicesVersion)
+			w.dnsAliases(nil)
+			w.u8(2)
+			w.mobileListener(listener)
+			w.u8(1)
+			w.raw(validSalt)
+			w.raw(validDigest)
+			w.u8(badFlags)
+			if badFlags&mobileFlagExit != 0 {
+				w.ref(NodeRef{})
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := decodeNodeServices(raw, view, f.service, limits); err != ErrValue {
+			t.Fatalf("invalid NodeServices mobile flags %d accepted: %v", badFlags, err)
+		}
+		rawBadSource, err := encodeBinary(limits.Source, func(w *codecWriter) {
+			w.raw([]byte(sourcePayloadMagic))
+			w.u16(SourceVersion)
+			w.count(len(f.source.Nodes), MaxMembers, false)
+			for _, n := range f.source.Nodes {
+				w.local(LocalNode{Identity: n.Identity, Name: n.Name, Functions: n.Functions, ExitMaxMbps: n.ExitMaxMbps, Endpoints: n.Endpoints})
+				w.u8(uint8(n.ConnectRelays.Mode))
+			}
+			w.count(0, MaxGroups, false)
+			w.dictionary(nil, nil, MaxRules, MaxRuleIntervals)
+			w.count(0, MaxRules, false)
+			w.count(1, MaxMembers, true)
+			w.ref(ref(0))
+			w.mobileListener(listener)
+			w.count(1, MaxMobileClients, true)
+			w.label("phone")
+			w.ref(ref(0))
+			w.u8(badFlags)
+			if badFlags&mobileFlagExit != 0 {
+				w.ref(NodeRef{})
+			}
+			w.raw(validSalt)
+			w.raw(bytes.Repeat([]byte{9}, 16))
+			w.dnsAliases(nil)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeSource(rawBadSource, f.service, limits); err != ErrValue {
+			t.Fatalf("invalid Source mobile flags %d accepted: %v", badFlags, err)
+		}
+	}
+
+	// Legacy NodeServices mobile tag 1 migrates entry.Exit + Mesh=true onto every verifier.
+	legacyServices, err := encodeBinary(limits.Module, func(w *codecWriter) {
+		w.raw([]byte("tmx\x00"))
+		w.u16(NodeServicesVersion)
+		w.dnsAliases(nil)
+		w.u8(1)
+		w.mobileListener(listener)
+		w.ref(ref(2))
+		w.u8(2)
+		w.raw(bytes.Repeat([]byte{1}, 16))
+		w.raw(bytes.Repeat([]byte{2}, 32))
+		w.raw(bytes.Repeat([]byte{3}, 16))
+		w.raw(bytes.Repeat([]byte{4}, 32))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	migratedServices, err := decodeNodeServices(legacyServices, view, f.service, limits)
+	if err != nil || migratedServices.Mobile == nil || len(migratedServices.Mobile.Verifiers) != 2 {
+		t.Fatalf("legacy NodeServices tag 1 failed: %v %+v", err, migratedServices)
+	}
+	for i, v := range migratedServices.Mobile.Verifiers {
+		if v.Exit != ref(2) || !v.Mesh {
+			t.Fatalf("legacy verifier %d did not migrate exit/mesh: %+v", i, v)
+		}
+	}
+
+	// Legacy Source v3 migrates entry.Exit onto each client with Mesh=true, both
+	// directly and inside a signed Document opened with LocalNetworkKey.
+	encodeLegacyV3 := func(exit NodeRef, withClient bool) []byte {
+		t.Helper()
+		raw, err := encodeBinary(limits.Source, func(w *codecWriter) {
+			w.raw([]byte(sourcePayloadMagic))
+			w.u16(LegacySourceVersion)
+			w.count(len(f.source.Nodes), MaxMembers, false)
+			for _, n := range f.source.Nodes {
+				w.local(LocalNode{Identity: n.Identity, Name: n.Name, Functions: n.Functions, ExitMaxMbps: n.ExitMaxMbps, Endpoints: n.Endpoints})
+				w.u8(uint8(n.ConnectRelays.Mode))
+			}
+			w.count(0, MaxGroups, false)
+			w.dictionary(nil, nil, MaxRules, MaxRuleIntervals)
+			w.count(0, MaxRules, false)
+			w.count(1, MaxMembers, true)
+			w.ref(ref(0))
+			w.ref(exit)
+			w.mobileListener(listener)
+			if withClient {
+				w.count(1, MaxMobileClients, true)
+				w.label("phone")
+				w.ref(ref(0))
+				w.raw(bytes.Repeat([]byte{5}, 16))
+				w.raw(bytes.Repeat([]byte{6}, 16))
+			} else {
+				w.count(0, MaxMobileClients, true)
+			}
+			w.dnsAliases(nil)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	signWithSource := func(descVersion uint16, sourcePlain []byte) *Document {
+		t.Helper()
+		body := Body{Service: f.service}
+		random := fixtureEntropy(uint64(descVersion)+7, 64*(len(f.views)+1))
+		srcCtx := Context{NetID: f.service.NetID, Format: FormatVersion, Version: 1,
+			Descriptor: Descriptor{0, KeyHash(f.service.AdminPublic), SourceSection, descVersion, uint32(len(sourcePlain))}}
+		srcSec, err := SealSection(srcCtx, f.service.AdminPublic, sourcePlain, random, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.Sections = append(body.Sections, srcSec)
+		for _, v := range f.views {
+			plain, err := EncodeView(v, f.service, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := Context{NetID: f.service.NetID, Format: FormatVersion, Version: 1,
+				Descriptor: Descriptor{v.Self.Identity.NodeID, KeyHash(v.Self.Identity.DHPublic), NodeViewSection, PayloadVersion, uint32(len(plain))}}
+			sec, err := SealSection(ctx, v.Self.Identity.DHPublic, plain, random, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body.Sections = append(body.Sections, sec)
+		}
+		signed, err := SignDocument(f.network, 1, nil, body, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := ParseDocument(signed, f.service.NetPublic, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+
+	legacyV3 := encodeLegacyV3(ref(1), true)
+	doc := signWithSource(LegacySourceVersion, legacyV3)
+	migrated, err := doc.OpenSource(LocalNetworkKey{Network: f.network})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.PayloadVersion != SourceVersion || len(migrated.MobileClients) != 1 ||
+		migrated.MobileClients[0].Exit != ref(1) || !migrated.MobileClients[0].Mesh {
+		t.Fatalf("legacy v3 source migration failed: %+v", migrated)
+	}
+
+	// Descriptor PayloadVersion must match the decrypted body PayloadVersion.
+	if _, err := signWithSource(SourceVersion, legacyV3).OpenSource(LocalNetworkKey{Network: f.network}); err != ErrVersion {
+		t.Fatalf("mismatched descriptor v4 / body v3 accepted: %v", err)
+	}
+	if _, err := signWithSource(LegacySourceVersion, rawSource).OpenSource(LocalNetworkKey{Network: f.network}); err != ErrVersion {
+		t.Fatalf("mismatched descriptor v3 / body v4 accepted: %v", err)
+	}
+
+	// Invalid legacy entry.Exit must be rejected even when no clients are attached.
+	badV3 := encodeLegacyV3(NodeRef{NodeID: 99, DHPublic: Key{99}}, false)
+	if _, err := DecodeSource(badV3, f.service, limits); err != ErrValue {
+		t.Fatalf("invalid legacy v3 entry exit accepted: %v", err)
+	}
+}

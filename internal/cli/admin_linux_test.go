@@ -356,3 +356,99 @@ func TestFormatRemainingDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminSessionLockAndStatusCoverLegacySourceVersion(t *testing.T) {
+	// Keep both directories short so both Unix sockets fit in sun_path.
+	// Place the legacy v3 session in ~/.tam while $XDG_RUNTIME_DIR hosts the
+	// current v4 session to cover directory transitions across upgrades.
+	runtimeDir, err := os.MkdirTemp("", "tam-rt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
+	if err := os.Chmod(runtimeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.MkdirTemp("", "tam-hm-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	if err := os.Mkdir(filepath.Join(home, ".tam"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+	fixture, err := testnet.New([32]byte{88}, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixture.Close()
+
+	uid := os.Geteuid()
+	digest := [32]byte{0x42, 0x19}
+
+	startAt := func(label, path string, ttl time.Duration) (chan error, context.CancelFunc) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), ttl)
+		ready := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- admin.ServeSession(ctx, path, digest, fixture.Keys, fixture.Service, func() error {
+				close(ready)
+				return nil
+			})
+		}()
+		select {
+		case <-ready:
+		case err := <-done:
+			cancel()
+			t.Fatalf("ServeSession(%s) exited before ready: %v", label, err)
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatalf("ServeSession(%s) timed out waiting for ready", label)
+		}
+		return done, cancel
+	}
+
+	legacyFallback := filepath.Join(home, ".tam", adminSessionName(roster.LegacySourceVersion, digest))
+	legacyDone, legacyCancel := startAt("legacy-home", legacyFallback, 20*time.Minute)
+	defer legacyCancel()
+
+	unlocked, exp, err := probeAdminSessions(t.Context(), home, uid, digest)
+	if err != nil || !unlocked || exp.IsZero() {
+		t.Fatalf("probeAdminSessions did not detect legacy v3 session in ~/.tam: unlocked=%t exp=%v err=%v", unlocked, exp, err)
+	}
+
+	currentRuntime := adminSessionPath(home, uid, digest)
+	if filepath.Dir(currentRuntime) != runtimeDir {
+		t.Fatalf("expected current session in %s, got %s", runtimeDir, currentRuntime)
+	}
+	currentDone, currentCancel := startAt("current-runtime", currentRuntime, time.Hour)
+	defer currentCancel()
+
+	unlocked, expBoth, err := probeAdminSessions(t.Context(), home, uid, digest)
+	if err != nil || !unlocked || !expBoth.After(exp) {
+		t.Fatalf("probeAdminSessions did not report latest expiry across directories: unlocked=%t exp=%v (legacy %v) err=%v", unlocked, expBoth, exp, err)
+	}
+
+	wasUnlocked, err := lockAdminSessions(t.Context(), home, uid, digest)
+	if err != nil || !wasUnlocked {
+		t.Fatalf("lockAdminSessions failed: wasUnlocked=%t err=%v", wasUnlocked, err)
+	}
+	for name, done := range map[string]chan error{"legacy": legacyDone, "current": currentDone} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s session exited with error: %v", name, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s session was not stopped by lockAdminSessions", name)
+		}
+	}
+
+	unlocked, _, err = probeAdminSessions(t.Context(), home, uid, digest)
+	if err != nil || unlocked {
+		t.Fatalf("probeAdminSessions still reported unlocked after locking both sessions: unlocked=%t err=%v", unlocked, err)
+	}
+}

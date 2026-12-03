@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,10 +55,11 @@ func TestMobileEntry(t *testing.T) {
 	socketDir := filepath.Join(t.TempDir(), "listener")
 	socket := filepath.Join(socketDir, "mobile.sock")
 	const entryURL = "wss://entry.example.test/mobile-path"
-	f.Source.MobileEntries = []roster.MobileEntry{{Node: self, Exit: remote,
+	f.Source.MobileEntries = []roster.MobileEntry{{Node: self,
 		MobileListener: roster.MobileListener{Socket: socket, URL: entryURL}}}
-	client := roster.MobileClient{Name: "phone", Entry: self, Secret: [16]byte{1}, Salt: [16]byte{2}}
-	f.Source.MobileClients = []roster.MobileClient{client}
+	client := roster.MobileClient{Name: "phone", Entry: self, Exit: remote, Mesh: true, Secret: [16]byte{1}, Salt: [16]byte{2}}
+	guest := roster.MobileClient{Name: "guest", Entry: self, Exit: self, Mesh: false, Secret: [16]byte{3}, Salt: [16]byte{4}}
+	f.Source.MobileClients = []roster.MobileClient{guest, client}
 	f.Source.DNSAliases = []roster.DNSAlias{{Name: "app.example.test", Node: remote}}
 
 	var revision roster.Revision
@@ -78,6 +80,13 @@ func TestMobileEntry(t *testing.T) {
 		revision = doc.Revision()
 		return raw
 	}
+	var upstreamMu sync.Mutex
+	var upstreamQueries []string
+	recordUpstreamQuery := func(name string) {
+		upstreamMu.Lock()
+		upstreamQueries = append(upstreamQueries, name)
+		upstreamMu.Unlock()
+	}
 	hosts := prepareCLIHosts(t, buildTam(t), f, publish())
 	for i, h := range hosts {
 		edge, wan := fmt.Sprintf("mwan%d", i), fmt.Sprintf("medge%d", i)
@@ -96,7 +105,7 @@ func TestMobileEntry(t *testing.T) {
 		inHost(t, h.testHost, "ip", "route", "add", "45.1.2.0/24", "via", gateway)
 		inHost(t, h.testHost, "ip", "-6", "route", "add", "2606:4700:200::/64", "via", gateway6)
 		upstream := gateway + ":5300"
-		startDNSUpstreamFor(t, upstream, [4]byte{45, 1, 2, byte(19 + i)})
+		startDNSUpstreamObserved(t, upstream, [4]byte{45, 1, 2, byte(19 + i)}, recordUpstreamQuery)
 		h.daemonArgs = []string{"--proxy-dns", upstream}
 		h.start(t, i+1)
 		waitStatus(t, h, func(s *ctl.Status) bool { return s.DataReady })
@@ -143,18 +152,24 @@ func TestMobileEntry(t *testing.T) {
 				if err != nil {
 					return
 				}
-				_ = c.SetDeadline(time.Now().Add(20 * time.Second))
-				_, _ = io.WriteString(c, c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().String())
-				_, _ = io.Copy(io.Discard, c)
-				_ = c.Close()
+				go func(c *net.TCPConn) {
+					_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+					_, _ = io.WriteString(c, c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().String())
+					_, _ = io.Copy(io.Discard, c)
+					_ = c.Close()
+				}(c)
 			}
 		}()
 	}
 	serveRemoteAddr("tcp4", public)
 	serveRemoteAddr("tcp6", public6)
 
-	digest := sha256.Sum224([]byte(base64.RawURLEncoding.EncodeToString(client.Secret[:])))
-	valid := hex.AppendEncode(nil, digest[:])
+	passwordHash := func(secret [16]byte) []byte {
+		digest := sha256.Sum224([]byte(base64.RawURLEncoding.EncodeToString(secret[:])))
+		return hex.AppendEncode(nil, digest[:])
+	}
+	valid := passwordHash(client.Secret)
+	guestPass := passwordHash(guest.Secret)
 	u, _ := url.Parse(entryURL)
 	open := func(cmd, kind byte, addr []byte, port uint16, password []byte) (net.Conn, io.Reader) {
 		t.Helper()
@@ -194,13 +209,13 @@ func TestMobileEntry(t *testing.T) {
 		}
 		return data
 	}
-	query := func(name string, udp bool) netip.Addr {
+	queryMessage := func(password []byte, name string, udp bool) dnsmessage.Message {
 		t.Helper()
 		command := byte(1)
 		if udp {
 			command = 3
 		}
-		c, r := open(command, 1, dns.AsSlice(), 53, valid)
+		c, r := open(command, 1, dns.AsSlice(), 53, password)
 		defer c.Close()
 		q := dnsmessage.Message{Header: dnsmessage.Header{ID: 21, RecursionDesired: true},
 			Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
@@ -219,10 +234,22 @@ func TestMobileEntry(t *testing.T) {
 		}
 		got := read(r)
 		var answer dnsmessage.Message
-		if header := len(packet); len(got) < header || answer.Unpack(got[header:]) != nil || len(answer.Answers) != 1 {
+		if header := len(packet); len(got) < header || answer.Unpack(got[header:]) != nil {
 			t.Fatalf("bad DNS response for %s", name)
 		}
+		return answer
+	}
+	queryFor := func(password []byte, name string, udp bool) netip.Addr {
+		t.Helper()
+		answer := queryMessage(password, name, udp)
+		if len(answer.Answers) != 1 {
+			t.Fatalf("expected 1 DNS answer for %s, got rcode=%v answers=%d", name, answer.RCode, len(answer.Answers))
+		}
 		return netip.AddrFrom4(answer.Answers[0].Body.(*dnsmessage.AResource).A)
+	}
+	query := func(name string, udp bool) netip.Addr {
+		t.Helper()
+		return queryFor(valid, name, udp)
 	}
 	for _, udp := range []bool{false, true} {
 		if addr := query("app.example.test.", udp); addr != internal {
@@ -232,18 +259,39 @@ func TestMobileEntry(t *testing.T) {
 	if addr := query("ordinary.example.", false); addr != public {
 		t.Fatalf("external DNS used a different exit: %s", addr)
 	}
-	checkExit := func(kind byte, target netip.Addr, want string) (net.Conn, io.Reader) {
+	// The internet-only guest profile on the same entry uses its own local exit
+	// (self, without an ACL self-grant) and must not resolve .tam names or custom
+	// mesh aliases to internal addresses.
+	if answer := queryMessage(guestPass, "node-2.tam.", false); answer.RCode != dnsmessage.RCodeNameError {
+		t.Fatalf("guest resolved .tam name: rcode=%v answers=%d", answer.RCode, len(answer.Answers))
+	}
+	if addr := queryFor(guestPass, "app.example.test.", false); addr != netip.MustParseAddr("45.1.2.19") {
+		t.Fatalf("guest resolved custom mesh alias internally instead of via its exit: %s", addr)
+	}
+	if addr := queryFor(guestPass, "ordinary.example.", false); addr != netip.MustParseAddr("45.1.2.19") {
+		t.Fatalf("guest external DNS did not use local exit: %s", addr)
+	}
+
+	checkExitFor := func(password []byte, kind byte, target netip.Addr, want string) (net.Conn, io.Reader) {
 		t.Helper()
-		c, r := open(1, kind, target.AsSlice(), 8443, valid)
+		c, r := open(1, kind, target.AsSlice(), 8443, password)
 		if got := string(read(r)); got != want {
 			t.Fatalf("external service received the connection from %s, want %s", got, want)
 		}
 		return c, r
 	}
-	internet, _ := checkExit(1, public, "198.51.100.5")
-	_ = internet.Close()
-	internet6, _ := checkExit(4, public6, "2606:4700:101::1")
-	_ = internet6.Close()
+	checkExit := func(kind byte, target netip.Addr, want string) (net.Conn, io.Reader) {
+		t.Helper()
+		return checkExitFor(valid, kind, target, want)
+	}
+	// Two profiles on the same entry concurrently use distinct exits.
+	internet, outside := checkExit(1, public, "198.51.100.5")
+	internet6, outside6 := checkExit(4, public6, "2606:4700:101::1")
+	guestNet, _ := checkExitFor(guestPass, 1, public, "198.51.100.1")
+	_ = guestNet.Close()
+	guestNet6, _ := checkExitFor(guestPass, 4, public6, "2606:4700:100::1")
+	_ = guestNet6.Close()
+
 	expectClosed := func(c net.Conn, r io.Reader) {
 		t.Helper()
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -260,6 +308,26 @@ func TestMobileEntry(t *testing.T) {
 	expectClosed(c, r)
 	c, r = open(1, 1, dns.AsSlice(), 8443, valid)
 	expectClosed(c, r)
+	// Guest has Mesh=false and must be denied mesh TCP even on ports granted to the entry node,
+	// including mesh .tam and reverse DNS zone targets (even when entry == exit).
+	c, r = open(1, 1, internal.AsSlice(), 8443, guestPass)
+	expectClosed(c, r)
+	domainTarget := append([]byte{byte(len("node-2.tam"))}, "node-2.tam"...)
+	c, r = open(1, 3, domainTarget, 8443, guestPass)
+	expectClosed(c, r)
+	a4 := internal.As4()
+	revName := fmt.Sprintf("%d.%d.%d.%d.in-addr.arpa", a4[3], a4[2], a4[1], a4[0])
+	revTarget := append([]byte{byte(len(revName))}, revName...)
+	c, r = open(1, 3, revTarget, 8443, guestPass)
+	expectClosed(c, r)
+	upstreamMu.Lock()
+	leaked := slices.Clone(upstreamQueries)
+	upstreamMu.Unlock()
+	for _, q := range leaked {
+		if q == revName+"." || strings.HasSuffix(q, ".tam.") {
+			t.Fatalf("external DNS upstream received internal mesh query %q (all queries: %v)", q, leaked)
+		}
+	}
 
 	c, r = open(1, 1, internal.AsSlice(), 8443, valid)
 	echo := func() {
@@ -282,17 +350,44 @@ func TestMobileEntry(t *testing.T) {
 			})
 		})
 	}
-	f.Source.MobileEntries[0].Exit = self
-	apply()
-	if addr := query("ordinary.example.", false); addr != netip.MustParseAddr("45.1.2.19") {
-		t.Fatalf("the same password did not use the new exit: %s", addr)
-	}
-	internet, outside := checkExit(1, public, "198.51.100.1")
-	internet6, outside6 := checkExit(4, public6, "2606:4700:100::1")
-	f.Source.MobileEntries[0].Exit = roster.NodeRef{}
+	// Switching phone's exit closes its active internet streams through the old
+	// exit while keeping its authorized mesh stream open.
+	f.Source.MobileClients[1].Exit = self
 	apply()
 	expectClosed(internet, outside)
 	expectClosed(internet6, outside6)
+	echo()
+	if addr := query("ordinary.example.", false); addr != netip.MustParseAddr("45.1.2.19") {
+		t.Fatalf("the same password did not use the new exit: %s", addr)
+	}
+	internet, outside = checkExit(1, public, "198.51.100.1")
+	internet6, outside6 = checkExit(4, public6, "2606:4700:100::1")
+
+	// Disabling --mesh on phone closes its active mesh stream while keeping its
+	// active internet streams open.
+	f.Source.MobileClients[1].Mesh = false
+	apply()
+	expectClosed(c, r)
+	if addr := query("app.example.test.", false); addr != netip.MustParseAddr("45.1.2.19") {
+		t.Fatalf("phone without --mesh still resolved mesh alias internally: %s", addr)
+	}
+	c, r = open(1, 1, internal.AsSlice(), 8443, valid)
+	expectClosed(c, r)
+
+	// Disabling exit when Mesh is already false pauses the profile, closing its
+	// remaining internet streams and rejecting new connections.
+	f.Source.MobileClients[1].Exit = roster.NodeRef{}
+	apply()
+	expectClosed(internet, outside)
+	expectClosed(internet6, outside6)
+	c, r = open(1, 1, public.AsSlice(), 8443, valid)
+	expectClosed(c, r)
+
+	// Re-enabling --mesh restores mesh-only access with the same secret; revoking
+	// the entry's underlying TCP rule closes it immediately.
+	f.Source.MobileClients[1].Mesh = true
+	apply()
+	c, r = open(1, 1, internal.AsSlice(), 8443, valid)
 	echo()
 	ports := f.Source.Rules[0].Rights.TCP
 	f.Source.Rules[0].Rights.TCP = nil

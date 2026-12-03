@@ -10,16 +10,16 @@ import (
 	"tam/internal/roster"
 )
 
-func TestMobileEntryChangesExitWithoutReissuingProfiles(t *testing.T) {
+func TestMobileProfileRightsWithoutReissuingSecrets(t *testing.T) {
 	n := fixture(t, 4, true)
 	s := &n.Source
 	ref := func(id uint8) roster.NodeRef { return s.Nodes[id-1].Identity.Ref() }
 	listener := roster.MobileListener{Socket: "/run/tam/mobile.sock", URL: "wss://entry.example.test/mobile"}
 	s.Nodes[2].Functions.Exit, s.Nodes[3].Functions.Exit = true, true
-	s.MobileEntries = []roster.MobileEntry{{Node: ref(1), Exit: ref(3), MobileListener: listener}}
+	s.MobileEntries = []roster.MobileEntry{{Node: ref(1), MobileListener: listener}}
 	s.MobileClients = []roster.MobileClient{
-		{Name: "phone", Entry: ref(1), Secret: [16]byte{1}, Salt: [16]byte{3}},
-		{Name: "tablet", Entry: ref(1), Secret: [16]byte{2}, Salt: [16]byte{4}},
+		{Name: "friend", Entry: ref(1), Exit: ref(4), Mesh: false, Secret: [16]byte{2}, Salt: [16]byte{4}},
+		{Name: "phone", Entry: ref(1), Exit: ref(3), Mesh: true, Secret: [16]byte{1}, Salt: [16]byte{3}},
 	}
 	limits := roster.DefaultLimits()
 	publish := func(version uint64, parents ...roster.Revision) *roster.Document {
@@ -58,8 +58,8 @@ func TestMobileEntryChangesExitWithoutReissuingProfiles(t *testing.T) {
 
 	first := publish(1)
 	before := open(first)
-	if before.Exit != ref(3) || before.MobileListener != listener || len(before.Verifiers) != 2 {
-		t.Fatal("the entry did not receive its listener, exit and two verifiers")
+	if before.MobileListener != listener || len(before.Verifiers) != 2 {
+		t.Fatal("the entry did not receive its listener and two verifiers")
 	}
 	if _, ok := first.Section(2, roster.NodeServicesSection); ok {
 		t.Fatal("another node received a mobile section")
@@ -68,16 +68,29 @@ func TestMobileEntryChangesExitWithoutReissuingProfiles(t *testing.T) {
 		digest := sha256.Sum224([]byte(base64.RawURLEncoding.EncodeToString(client.Secret[:])))
 		var header [56]byte
 		hex.Encode(header[:], digest[:])
-		if before.Verifiers[i].Salt != client.Salt || before.Verifiers[i].Digest != roster.MobileDigest(client.Salt, header) {
-			t.Fatal("the entry received the wrong credential verifier")
+		v := before.Verifiers[i]
+		if v.Salt != client.Salt || v.Digest != roster.MobileDigest(client.Salt, header) ||
+			v.Exit != client.Exit || v.Mesh != client.Mesh {
+			t.Fatalf("profile %s received wrong verifier: got %+v", client.Name, v)
 		}
 	}
 
-	s.MobileEntries[0].Exit = ref(4)
+	// Updating per-profile exit and mesh rights keeps the same credentials.
+	s.MobileClients[0].Mesh = true
+	s.MobileClients[1].Exit = ref(4)
+	s.MobileClients[1].Mesh = false
 	second := publish(2, first.Revision())
 	after := open(second)
-	if after.Exit != ref(4) || after.MobileListener != before.MobileListener || !slices.Equal(after.Verifiers, before.Verifiers) {
-		t.Fatal("changing the exit changed the profiles or failed to update the entry")
+	if after.MobileListener != before.MobileListener || len(after.Verifiers) != 2 {
+		t.Fatal("updating profile rights altered the listener or verifier count")
+	}
+	for i := range before.Verifiers {
+		if after.Verifiers[i].Salt != before.Verifiers[i].Salt || after.Verifiers[i].Digest != before.Verifiers[i].Digest {
+			t.Fatalf("updating profile %s rotated its credential", s.MobileClients[i].Name)
+		}
+		if after.Verifiers[i].Exit != s.MobileClients[i].Exit || after.Verifiers[i].Mesh != s.MobileClients[i].Mesh {
+			t.Fatalf("updating profile %s did not propagate rights: got %+v", s.MobileClients[i].Name, after.Verifiers[i])
+		}
 	}
 	admin, err := second.OpenSource(roster.LocalNetworkKey{Network: n.Keys})
 	if err != nil {
@@ -89,7 +102,7 @@ func TestMobileEntryChangesExitWithoutReissuingProfiles(t *testing.T) {
 	s.MobileClients = s.MobileClients[1:]
 	third := publish(3, second.Revision())
 	if remaining := open(third).Verifiers; !slices.Equal(remaining, after.Verifiers[1:]) {
-		t.Fatal("revoking the phone changed the tablet's verifier")
+		t.Fatal("revoking friend changed phone's verifier")
 	}
 	s.MobileClients = nil
 	if _, ok := publish(4, third.Revision()).Section(1, roster.NodeServicesSection); ok {

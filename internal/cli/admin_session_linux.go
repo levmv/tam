@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -106,18 +107,95 @@ func unlockSessionExplicit(ctx context.Context, raw []byte, passwordFD int, ttl 
 	return admin.ProbeSession(ctx, path, uint32(uid), digest)
 }
 
+func adminSessionName(sourceVersion uint16, digest [32]byte) string {
+	return fmt.Sprintf("tam-admin-v%d-s%d-%x.sock", admin.SessionVersion, sourceVersion, digest[:8])
+}
+
+func adminSessionDirs(home string, uid int) []string {
+	var dirs []string
+	add := func(dir string, checkRuntime bool) {
+		if !filepath.IsAbs(dir) {
+			return
+		}
+		dir = filepath.Clean(dir)
+		if slices.Contains(dirs, dir) {
+			return
+		}
+		if checkRuntime {
+			info, err := os.Lstat(dir)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || int(info.Sys().(*syscall.Stat_t).Uid) != uid {
+				return
+			}
+		}
+		dirs = append(dirs, dir)
+	}
+	add(os.Getenv("XDG_RUNTIME_DIR"), true)
+	add(filepath.Join("/run/user", strconv.Itoa(uid)), true)
+	add(filepath.Join(home, ".tam"), false)
+	return dirs
+}
+
 func adminSessionPath(home string, uid int, digest [32]byte) string {
+	return adminSessionPathFor(home, uid, roster.SourceVersion, digest)
+}
+
+// adminSessionPaths returns all candidate socket paths across known owner
+// directories for both current and legacy source versions so admin status,
+// admin lock, and session startup cover helpers started before an upgrade or
+// under a different runtime directory environment.
+func adminSessionPaths(home string, uid int, digest [32]byte) []string {
+	dirs := adminSessionDirs(home, uid)
+	paths := make([]string, 0, len(dirs)*2)
+	for _, version := range []uint16{roster.SourceVersion, roster.LegacySourceVersion} {
+		name := adminSessionName(version, digest)
+		for _, dir := range dirs {
+			path := filepath.Join(dir, name)
+			if len(path) < len(unix.RawSockaddrUnix{}.Path) {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
+func probeAdminSessions(ctx context.Context, home string, uid int, digest [32]byte) (unlocked bool, expiresAt time.Time, err error) {
+	for _, path := range adminSessionPaths(home, uid, digest) {
+		info, probeErr := admin.ProbeSession(ctx, path, uint32(uid), digest)
+		switch {
+		case probeErr == nil:
+			unlocked = true
+			if info.ExpiresAt.After(expiresAt) {
+				expiresAt = info.ExpiresAt
+			}
+		case errors.Is(probeErr, admin.ErrSessionLocked):
+		default:
+			return false, time.Time{}, probeErr
+		}
+	}
+	return unlocked, expiresAt, nil
+}
+
+func lockAdminSessions(ctx context.Context, home string, uid int, digest [32]byte) (wasUnlocked bool, err error) {
+	for _, path := range adminSessionPaths(home, uid, digest) {
+		lockErr := admin.LockSession(ctx, path, uint32(uid), digest)
+		switch {
+		case lockErr == nil:
+			wasUnlocked = true
+		case errors.Is(lockErr, admin.ErrSessionLocked):
+		case err == nil:
+			err = lockErr
+		}
+	}
+	return wasUnlocked, err
+}
+
+func adminSessionPathFor(home string, uid int, sourceVersion uint16, digest [32]byte) string {
 	// A helper can outlive an upgrade. It must support the requests and
 	// source sections this CLI passes to it.
-	name := fmt.Sprintf("tam-admin-v%d-s%d-%x.sock", admin.SessionVersion, roster.SourceVersion, digest[:8])
-	for _, dir := range []string{os.Getenv("XDG_RUNTIME_DIR"), filepath.Join("/run/user", strconv.Itoa(uid))} {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
+	name := adminSessionName(sourceVersion, digest)
+	for _, dir := range adminSessionDirs(home, uid) {
 		path := filepath.Join(dir, name)
-		info, err := os.Lstat(dir)
-		if err == nil && info.IsDir() && info.Mode().Perm() == 0700 &&
-			int(info.Sys().(*syscall.Stat_t).Uid) == uid && len(path) < len(unix.RawSockaddrUnix{}.Path) {
+		if len(path) < len(unix.RawSockaddrUnix{}.Path) {
 			return path
 		}
 	}
@@ -265,8 +343,13 @@ func (c *cli) serveAdminSession(ctx context.Context, args []string) error {
 	}
 	defer key.Close()
 	path := adminSessionPath(home, uid, digest)
-	if replace {
-		if err := admin.LockSession(ctx, path, uint32(uid), digest); err != nil && !errors.Is(err, admin.ErrSessionLocked) {
+	// Stop any pre-upgrade or alternate-directory helper once the password has
+	// been verified so stale sessions cannot linger alongside the new one.
+	for _, candidate := range adminSessionPaths(home, uid, digest) {
+		if !replace && candidate == path {
+			continue
+		}
+		if err := admin.LockSession(ctx, candidate, uint32(uid), digest); err != nil && !errors.Is(err, admin.ErrSessionLocked) {
 			return err
 		}
 	}

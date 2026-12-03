@@ -225,6 +225,98 @@ func sourceChanges(base, other *roster.Source) []string {
 			changes = append(changes, fmt.Sprintf("Rule %s -> %s added (%s)", selectorName(other, rule.Source), selectorName(other, rule.Destination), describeRights(rule.Rights)))
 		}
 	}
+	changes = append(changes, mobileEntryChanges(base, other)...)
+	changes = append(changes, mobileClientChanges(base, other)...)
+	changes = append(changes, dnsAliasChanges(base, other)...)
+	return changes
+}
+
+func describeMobileListener(listener roster.MobileListener) string {
+	return fmt.Sprintf("socket %s, host %s", listener.Socket, wssHost(listener.URL))
+}
+
+func mobileEntryChanges(base, other *roster.Source) []string {
+	var changes []string
+	for _, entry := range base.MobileEntries {
+		name := mobileNodeName(base, entry.Node)
+		idx, ok := mobileEntryIndex(other, entry.Node.NodeID)
+		if !ok {
+			changes = append(changes, fmt.Sprintf("Mobile entry on %s removed", name))
+			continue
+		}
+		next := other.MobileEntries[idx]
+		if entry.MobileListener != next.MobileListener {
+			before, after := describeMobileListener(entry.MobileListener), describeMobileListener(next.MobileListener)
+			if before == after {
+				changes = append(changes, fmt.Sprintf("Mobile entry on %s path changed", name))
+			} else {
+				changes = append(changes, fmt.Sprintf("Mobile entry on %s changed from (%s) to (%s)", name, before, after))
+			}
+		}
+	}
+	for _, entry := range other.MobileEntries {
+		if _, ok := mobileEntryIndex(base, entry.Node.NodeID); !ok {
+			changes = append(changes, fmt.Sprintf("Mobile entry on %s added (%s)", mobileNodeName(other, entry.Node), describeMobileListener(entry.MobileListener)))
+		}
+	}
+	return changes
+}
+
+func mobileClientChanges(base, other *roster.Source) []string {
+	var changes []string
+	for _, client := range base.MobileClients {
+		beforeEntry := mobileNodeName(base, client.Entry)
+		beforeRights := describeMobileProfileRights(base, client)
+		idx, ok := mobileClientIndex(other, client.Name)
+		if !ok {
+			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s removed (%s)", client.Name, beforeEntry, beforeRights))
+			continue
+		}
+		next := other.MobileClients[idx]
+		afterEntry := mobileNodeName(other, next.Entry)
+		afterRights := describeMobileProfileRights(other, next)
+		switch {
+		case client.Entry.NodeID != next.Entry.NodeID:
+			changes = append(changes, fmt.Sprintf("Mobile profile %s changed from %s (%s) to %s (%s)", client.Name, beforeEntry, beforeRights, afterEntry, afterRights))
+		case client.Exit.NodeID != next.Exit.NodeID || client.Mesh != next.Mesh:
+			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s changed from %s to %s", client.Name, afterEntry, beforeRights, afterRights))
+		case client.Exit != next.Exit:
+			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s exit key updated (%s)", client.Name, afterEntry, afterRights))
+		}
+		if client.Secret != next.Secret || client.Salt != next.Salt {
+			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s credentials changed", client.Name, afterEntry))
+		}
+	}
+	for _, client := range other.MobileClients {
+		if _, ok := mobileClientIndex(base, client.Name); !ok {
+			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s added (%s)", client.Name, mobileNodeName(other, client.Entry), describeMobileProfileRights(other, client)))
+		}
+	}
+	return changes
+}
+
+func dnsAliasChanges(base, other *roster.Source) []string {
+	findAlias := func(aliases []roster.DNSAlias, name string) (int, bool) {
+		return slices.BinarySearchFunc(aliases, name, func(a roster.DNSAlias, name string) int {
+			return strings.Compare(a.Name, name)
+		})
+	}
+	var changes []string
+	for _, alias := range base.DNSAliases {
+		idx, ok := findAlias(other.DNSAliases, alias.Name)
+		if !ok {
+			changes = append(changes, fmt.Sprintf("DNS alias %s -> %s removed", alias.Name, memberName(base, alias.Node)))
+			continue
+		}
+		if next := other.DNSAliases[idx]; alias.Node != next.Node {
+			changes = append(changes, fmt.Sprintf("DNS alias %s changed from %s to %s", alias.Name, memberName(base, alias.Node), memberName(other, next.Node)))
+		}
+	}
+	for _, alias := range other.DNSAliases {
+		if _, ok := findAlias(base.DNSAliases, alias.Name); !ok {
+			changes = append(changes, fmt.Sprintf("DNS alias %s -> %s added", alias.Name, memberName(other, alias.Node)))
+		}
+	}
 	return changes
 }
 

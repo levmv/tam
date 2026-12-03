@@ -242,9 +242,9 @@ func removeNode(service *roster.Service, source *roster.Source, idx int) {
 	})
 	source.DNSAliases = slices.DeleteFunc(source.DNSAliases, func(alias roster.DNSAlias) bool { return alias.Node == ref })
 	removeMobileEntry(source, ref)
-	for i := range source.MobileEntries {
-		if source.MobileEntries[i].Exit == ref {
-			source.MobileEntries[i].Exit = roster.NodeRef{}
+	for i := range source.MobileClients {
+		if source.MobileClients[i].Exit == ref {
+			source.MobileClients[i].Exit = roster.NodeRef{}
 		}
 	}
 }

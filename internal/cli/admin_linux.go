@@ -204,15 +204,12 @@ func (c *cli) adminStatus(ctx context.Context) int {
 			result.Installed = true
 			if uid == os.Geteuid() {
 				digest := sha256.Sum256(raw)
-				info, err := admin.ProbeSession(ctx, adminSessionPath(home, uid, digest), uint32(uid), digest)
-				switch {
-				case err == nil:
-					result.Unlocked = true
-					result.ExpiresAt = info.ExpiresAt
-				case errors.Is(err, admin.ErrSessionLocked):
-				default:
+				unlocked, expiresAt, err := probeAdminSessions(ctx, home, uid, digest)
+				if err != nil {
 					return c.failure(err)
 				}
+				result.Unlocked = unlocked
+				result.ExpiresAt = expiresAt
 			}
 		}
 	}
@@ -307,11 +304,11 @@ func (c *cli) adminLock(ctx context.Context) int {
 		return c.printAdminLocked(false)
 	}
 	digest := sha256.Sum256(raw)
-	err = admin.LockSession(ctx, adminSessionPath(home, uid, digest), uint32(uid), digest)
-	if err != nil && !errors.Is(err, admin.ErrSessionLocked) {
+	wasUnlocked, err := lockAdminSessions(ctx, home, uid, digest)
+	if err != nil {
 		return c.failure(err)
 	}
-	return c.printAdminLocked(err == nil)
+	return c.printAdminLocked(wasUnlocked)
 }
 
 func (c *cli) printAdminLocked(wasUnlocked bool) int {

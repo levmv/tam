@@ -484,13 +484,17 @@ func retargetNode(source *roster.Source, old, next roster.NodeRef) {
 		source.MobileEntries[i].Node = next
 		for j, client := range source.MobileClients {
 			if client.Entry == old {
-				source.MobileClients[j] = newMobileClient(client.Name, next)
+				exit := client.Exit
+				if exit == old {
+					exit = next
+				}
+				source.MobileClients[j] = newMobileClient(client.Name, next, exit, client.Mesh)
 			}
 		}
 	}
-	for i := range source.MobileEntries {
-		if source.MobileEntries[i].Exit == old {
-			source.MobileEntries[i].Exit = next
+	for i := range source.MobileClients {
+		if source.MobileClients[i].Exit == old {
+			source.MobileClients[i].Exit = next
 		}
 	}
 }

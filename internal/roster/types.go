@@ -10,7 +10,8 @@ import (
 const (
 	FormatVersion       = 2
 	PayloadVersion      = 1
-	SourceVersion       = 3
+	SourceVersion       = 4
+	LegacySourceVersion = 3
 	NodeViewSection     = 1
 	NodeServicesSection = 2
 	SourceSection       = 3
@@ -41,6 +42,12 @@ const (
 	// including the largest signed header; each retained file has this budget.
 	MaxDocumentBytes = MaxHeaderBytes + SignatureSize + MaxBodyBytes
 )
+
+// supportedSourceVersion reports whether the decoder can open a Source payload
+// version. Legacy v3 rosters migrate mobile exit ownership onto each profile.
+func supportedSourceVersion(version uint16) bool {
+	return version == SourceVersion || version == LegacySourceVersion
+}
 
 var (
 	ErrSize      = errors.New("roster: size limit exceeded")

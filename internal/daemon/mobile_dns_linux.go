@@ -18,12 +18,13 @@ func (p *mobilePolicy) dnsTarget(target proxy.Target) bool {
 	return target.Port == roster.DNSPort && (target.Address == p.dns4 || target.Address == p.dns6)
 }
 
-// The selected exit belongs to the entry's signed policy. The local desktop
-// VPN's current exit and its DNS settings do not choose this path.
-func (r *mobileRuntime) dnsRoute(ctx context.Context, state *mobilePolicy) dnsQueryKey {
-	key := dnsQueryKey{policy: ctx, catalog: state.catalog, reverse: state.catalog.reverseZoneNames()}
+// The selected exit belongs to the profile's signed verifier. The local
+// desktop VPN's current exit and its DNS settings do not choose this path.
+func (r *mobileRuntime) dnsRoute(ctx context.Context, state *mobilePolicy, cred roster.MobileVerifier) dnsQueryKey {
+	catalog := state.catalogFor(cred)
+	key := dnsQueryKey{policy: ctx, catalog: catalog, reverse: catalog.reverseZoneNames()}
 	p := state.policy
-	exit := state.entry.Exit
+	exit := cred.Exit
 	if r.dns == nil || proxyGranted(p, exit, false)&proxyInternet == 0 {
 		return key
 	}
@@ -39,10 +40,10 @@ func (r *mobileRuntime) dnsRoute(ctx context.Context, state *mobilePolicy) dnsQu
 
 func (r *mobileRuntime) lookupInternet(ctx context.Context, key dnsQueryKey, name string, ipv6 bool) ([]netip.Addr, error) {
 	dial, servers := r.dns.dnsUpstream(key)
-	return proxy.Lookup(ctx, &dial, servers, name, ipv6)
+	return proxy.Lookup(ctx, &dial, servers, name, ipv6, key.reverse[:]...)
 }
 
-func (r *mobileRuntime) serveDNS(ctx context.Context, conn net.Conn, state *mobilePolicy, command byte) {
+func (r *mobileRuntime) serveDNS(ctx context.Context, conn net.Conn, state *mobilePolicy, cred roster.MobileVerifier, command byte) {
 	var data [maxCatalogQuery]byte
 	for {
 		if conn.SetReadDeadline(time.Now().Add(catalogReadWait)) != nil {
@@ -53,7 +54,7 @@ func (r *mobileRuntime) serveDNS(ctx context.Context, conn net.Conn, state *mobi
 			if err != nil || !state.dnsTarget(target) {
 				return
 			}
-			if err := r.replyMobileDNS(ctx, state, packet, false, func(ctx context.Context, out []byte) error {
+			if err := r.replyMobileDNS(ctx, state, cred, packet, false, func(ctx context.Context, out []byte) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -76,7 +77,7 @@ func (r *mobileRuntime) serveDNS(ctx context.Context, conn net.Conn, state *mobi
 		if _, err := io.ReadFull(conn, data[:n]); err != nil {
 			return
 		}
-		if err := r.replyMobileDNS(ctx, state, data[:n], true, func(ctx context.Context, out []byte) error {
+		if err := r.replyMobileDNS(ctx, state, cred, data[:n], true, func(ctx context.Context, out []byte) error {
 			return writeTCPDNS(ctx, conn, out)
 		}); err != nil {
 			return
@@ -84,8 +85,8 @@ func (r *mobileRuntime) serveDNS(ctx context.Context, conn net.Conn, state *mobi
 	}
 }
 
-func (r *mobileRuntime) replyMobileDNS(ctx context.Context, state *mobilePolicy, raw []byte, tcp bool, write dnsWriter) error {
-	response := state.catalog.response(raw, true)
+func (r *mobileRuntime) replyMobileDNS(ctx context.Context, state *mobilePolicy, cred roster.MobileVerifier, raw []byte, tcp bool, write dnsWriter) error {
+	response := state.catalogFor(cred).response(raw, true)
 	if response == nil {
 		return nil
 	}
@@ -93,7 +94,7 @@ func (r *mobileRuntime) replyMobileDNS(ctx context.Context, state *mobilePolicy,
 		return sendDNS(ctx, response, tcp, write)
 	}
 
-	key := r.dnsRoute(ctx, state)
+	key := r.dnsRoute(ctx, state, cred)
 	key.question = response.Questions[0]
 	limit, valid := dnsForwardOptions(&key, raw)
 	if !valid {
