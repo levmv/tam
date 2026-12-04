@@ -59,6 +59,7 @@ type Response struct {
 	Echo      node.EchoResult
 	Route     wire.RouteReport
 	RoutePlan *node.RoutePlan
+	Topology  *node.TopologySnapshot
 	Health    *wire.HealthReport
 	Peers     []node.PeerStatus
 }

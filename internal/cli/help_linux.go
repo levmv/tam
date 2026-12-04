@@ -198,7 +198,7 @@ func helpRegistry() map[string]helpDoc {
 			scope:       "admin",
 			summary:     "Full network dashboard with nodes, groups, services and live health",
 			usage:       []string{"tam network"},
-			description: "Unlocks the network key to display all nodes in the signed roster (including nodes hidden from this machine), mesh subnets, roles, configured transports, groups, mobile entries, DNS aliases and rule counts. Automatically polls reachable peers in parallel for remote daemon issues and default-route interface traffic.",
+			description: "Unlocks the network key to display all nodes in the signed roster (including nodes hidden from this machine), mesh subnets, active paths and relay connectivity from accepted LSAs, roles, configured transports, groups, mobile entries, DNS aliases and rule counts. Automatically polls reachable peers in parallel for remote daemon issues and default-route interface traffic.",
 			scriptNote:  "With --json, emits one complete network snapshot object. Unreachable peers are skipped without waiting.",
 			examples:    []string{"tam network", "tam network --json"},
 		},
@@ -417,7 +417,7 @@ func helpRegistry() map[string]helpDoc {
 			scope:       "admin",
 			summary:     "Show detailed configuration, endpoints and live health for a node",
 			usage:       []string{"tam node show NODE"},
-			description: "Displays a complete node card from the signed roster (works even when the node is offline): mesh IPv4/IPv6, roles, exit limit, groups, background relays, all endpoints with exact names (such as udp4, tcp4, wss) for rotate-envelope, mobile entry settings, and—when reachable—live path, remote daemon issues and default-route interface traffic.",
+			description: "Displays a complete node card from the signed roster (works even when the node is offline): mesh IPv4/IPv6, roles, exit limit, groups, background relays, all endpoints with exact names (such as udp4, tcp4, wss) for rotate-envelope, mobile entry settings, and—when reachable—live path, accepted LSA links, local transport candidates, remote daemon issues and default-route interface traffic.",
 			examples:    []string{"tam node show edge-1", "tam node show home --json"},
 		},
 		"node set": {

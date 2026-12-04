@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"tam/internal/ctl"
+	"tam/internal/keys"
 	"tam/internal/node"
 	"tam/internal/roster"
 	"tam/internal/wire"
@@ -852,5 +853,514 @@ func TestSSHRejectsInvalidUsername(t *testing.T) {
 		if code != ctl.ExitUsage {
 			t.Errorf("ssh %q: exit = %d, want %d (stderr=%q)", bad, code, ctl.ExitUsage, stderr.String())
 		}
+	}
+}
+
+type topologyCLIHelperBackend struct {
+	statusBackend
+	topology *node.TopologySnapshot
+}
+
+func (b topologyCLIHelperBackend) Control(ctx context.Context, c node.Control) (node.Action, error) {
+	if c.Kind == node.ControlTopology {
+		return node.Action{Target: b.topology}, nil
+	}
+	return b.statusBackend.Control(ctx, c)
+}
+
+func TestNetworkTopologyRelayHealthAndNodeCard(t *testing.T) {
+	netPub := roster.Key{1}
+	service := roster.Service{
+		NetID:       roster.NetID(keys.NetID([32]byte(netPub))),
+		NetPublic:   netPub,
+		AdminPublic: roster.Key{2},
+		IPv4:        netip.MustParsePrefix("10.77.0.0/24"),
+		IPv6:        netip.MustParsePrefix("fd00:77::/48"),
+	}
+	rev := ctl.Revision{Version: 14, Hash: strings.Repeat("aa", 32)}
+	higherRev := ctl.Revision{Version: 15, Hash: strings.Repeat("bb", 32)}
+	branchRev := ctl.Revision{Version: 14, Hash: strings.Repeat("cc", 32)}
+	source := &roster.Source{
+		Nodes: []roster.SourceNode{
+			{Identity: roster.Identity{NodeID: 1, DHPublic: roster.Key{1}}, Name: "laptop", ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll}},
+			{Identity: roster.Identity{NodeID: 2, DHPublic: roster.Key{2}}, Name: "vedom", Functions: roster.Functions{Relay: true}, ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll},
+				Endpoints: []roster.Endpoint{{Name: "udp4", Profile: roster.UDP, Addresses: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.2:41234")}}}},
+			{Identity: roster.Identity{NodeID: 3, DHPublic: roster.Key{3}}, Name: "bowie", Functions: roster.Functions{Relay: true}, ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll},
+				Endpoints: []roster.Endpoint{{Name: "udp4", Profile: roster.UDP, Addresses: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.3:41234")}}}},
+			{Identity: roster.Identity{NodeID: 4, DHPublic: roster.Key{4}}, Name: "sina", Functions: roster.Functions{Exit: true}, ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll},
+				Endpoints: []roster.Endpoint{
+					{Name: "udp4", Profile: roster.UDP, Addresses: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.4:41234")}},
+					{Name: "wss", Profile: roster.WSS, WSSURL: "wss://sina.example.test/_secret"},
+				}},
+			{Identity: roster.Identity{NodeID: 5, DHPublic: roster.Key{5}}, Name: "home", Functions: roster.Functions{Lan: true}, ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll}},
+			{Identity: roster.Identity{NodeID: 6, DHPublic: roster.Key{6}}, Name: "offline", ConnectRelays: roster.RelaySelection{Mode: roster.RelayAll}},
+		},
+	}
+
+	// Case 1: All reachable nodes healthy -> STATUS/RELAYS hidden, normal UDP stays "Direct".
+	statusHealthy := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", NextHop: 2, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 3, Name: "bowie", NextHop: 3, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 4, Name: "sina", NextHop: 4, UsableLinks: 1, Functions: roster.Functions{Exit: true}},
+			{ID: 5, Name: "home", NextHop: 2},
+		},
+	}
+	healthyNodes := buildNetworkNodes(statusHealthy, service, source, true, false)[:5]
+	healthySource := &roster.Source{Nodes: source.Nodes[:5]}
+	applyNetworkTopology(statusHealthy, healthyNodes, healthySource, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}, {Peer: 3, CostMS: 30}, {Peer: 4, CostMS: 50}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}, {Peer: 3, CostMS: 35}, {Peer: 4, CostMS: 40}, {Peer: 5, CostMS: 25}}},
+			{ID: 3, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 30}, {Peer: 2, CostMS: 35}, {Peer: 4, CostMS: 45}, {Peer: 5, CostMS: 32}}},
+			{ID: 4, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 50}, {Peer: 2, CostMS: 40}, {Peer: 3, CostMS: 45}}},
+			{ID: 5, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 25}, {Peer: 3, CostMS: 32}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 3, NextHop: 3, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 4, NextHop: 4, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 5, NextHop: 2, Admitted: true},
+		},
+	}, 0)
+	if len(healthyNodes[4].EstimatedVia) != 0 {
+		t.Fatalf("single-hop relayed peer should omit EstimatedVia: %+v", healthyNodes[4].EstimatedVia)
+	}
+	healthyOut := renderNetworkDashboard(networkDashboard{
+		Version: ctl.Version, Revision: rev, IPv4Subnet: service.IPv4, IPv6Subnet: service.IPv6,
+		Status: statusHealthy, Nodes: healthyNodes,
+	}, false)
+	if strings.Contains(healthyOut, "STATUS") || strings.Contains(healthyOut, "RELAYS") || strings.Contains(healthyOut, "(udp)") {
+		t.Fatalf("healthy network dashboard unexpectedly showed extra noise:\n%s", healthyOut)
+	}
+	healthyRows := strings.Join(strings.Fields(healthyOut), " ")
+	for _, want := range []string{
+		"NODE IPv4 PATH ROLES TRANSPORTS GROUPS",
+		"laptop 10.77.0.1 This machine",
+		"● vedom 10.77.0.2 Direct relay",
+		"● sina 10.77.0.4 Direct exit",
+		"● home 10.77.0.5 via vedom lan",
+	} {
+		if !strings.Contains(healthyRows, want) {
+			t.Errorf("healthy dashboard missing %q:\n%s", want, healthyOut)
+		}
+	}
+
+	// Case 2: Blocked exit (sina) keeps direct WSS link to laptop while losing
+	// both online relays; home runs a newer/different roster and routes via 2
+	// relays; offline node has a stale cached LSA that must be ignored.
+	age := int64(5 * 60 * 1000)
+	statusBlocked := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", NextHop: 2, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 3, Name: "bowie", NextHop: 3, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 4, Name: "sina", NextHop: 4, UsableLinks: 1, Functions: roster.Functions{Exit: true}},
+			{ID: 5, Name: "home", NextHop: 2},
+			{ID: 6, Name: "offline", LastSeenMS: &age},
+		},
+	}
+	blockedTopo := &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}, {Peer: 3, CostMS: 30}, {Peer: 4, CostMS: 62}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}, {Peer: 3, CostMS: 38}}},
+			{ID: 3, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 30}, {Peer: 2, CostMS: 38}, {Peer: 5, CostMS: 28}}},
+			{ID: 4, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 62}}},
+			{ID: 5, HasLSA: true, Revision: higherRev, Links: []node.TopologyLink{{Peer: 3, CostMS: 28}}},
+			{ID: 6, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 10}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 3, NextHop: 3, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 4, NextHop: 4, Transport: wire.TransportWSS, UsableLinks: 1, Admitted: true},
+			{Peer: 5, NextHop: 2, Admitted: true},
+		},
+		Candidates: []node.CandidateStatus{{
+			Name: "udp4", Profile: roster.UDP, IPFamily: 4,
+			Address: netip.MustParseAddrPort("198.51.100.4:41234"),
+			Latest:  &node.ProbeObservation{Stage: node.ProbeNoise, Result: node.ProbeTimeout, AgeMS: 4000},
+		}},
+	}
+	blockedNodes := buildNetworkNodes(statusBlocked, service, source, true, true)
+	blockedStatusCopy := *statusBlocked
+	blockedStatusCopy.Peers = slices.Clone(statusBlocked.Peers)
+	applyNetworkTopology(&blockedStatusCopy, blockedNodes, source, rev, blockedTopo, 0)
+	blockedOut := renderNetworkDashboard(networkDashboard{
+		Version: ctl.Version, Revision: rev, IPv4Subnet: service.IPv4, IPv6Subnet: service.IPv6,
+		Status: &blockedStatusCopy, Nodes: blockedNodes,
+	}, false)
+	blockedRows := strings.Join(strings.Fields(blockedOut), " ")
+	for _, want := range []string{
+		"● vedom 10.77.0.2 Direct relay",
+		"◐ sina 10.77.0.4 Direct (wss) exit udp, wss — Missing relays: vedom, bowie",
+		"◐ home 10.77.0.5 via vedom -> bowie (est.) lan — — Missing relay: vedom; Different roster: 15 (bbbbbbbb)",
+		"○ offline 10.77.0.6 No route — — — Last reply 5m ago",
+	} {
+		if !strings.Contains(blockedRows, want) {
+			t.Errorf("blocked dashboard missing %q:\n%s", want, blockedOut)
+		}
+	}
+	if !slices.Equal(blockedNodes[4].EstimatedVia, []string{"bowie"}) {
+		t.Fatalf("multi-hop peer EstimatedVia = %v, want [bowie]", blockedNodes[4].EstimatedVia)
+	}
+	rawBlocked, err := json.Marshal(blockedNodes[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawBlocked), `"estimated_via":["bowie"]`) {
+		t.Fatalf("multi-hop node JSON did not mark estimated hops: %s", rawBlocked)
+	}
+	if strings.Contains(blockedOut, "stale") {
+		t.Errorf("higher remote roster version must not be labeled stale:\n%s", blockedOut)
+	}
+	if blockedNodes[5].HasLSA || blockedNodes[5].RelayHealth != nil || len(blockedNodes[5].LiveLinks) != 0 {
+		t.Fatalf("offline peer inherited cached LSA data: %+v", blockedNodes[5])
+	}
+
+	// Targeted apply (node show for sina=4) attaches candidates for sina and does
+	// not waste work computing relay chains for unrelated peer home=5.
+	targetedNodes := buildNetworkNodes(statusBlocked, service, source, true, true)
+	applyNetworkTopology(nil, targetedNodes, source, rev, blockedTopo, 4)
+	if len(targetedNodes[4].EstimatedVia) != 0 {
+		t.Fatalf("targeted node show computed EstimatedVia for unrelated peer home: %+v", targetedNodes[4].EstimatedVia)
+	}
+	nameOf := func(id uint8) string { return targetedNodes[id-1].Name }
+	sinaCard := renderNodeCard(targetedNodes[3], nameOf, false, time.Now(), false)
+	for _, want := range []string{
+		"sina  ·  Node 4  ·  Direct (wss)",
+		"all relays (0/2 connected)",
+		"Missing relays: vedom, bowie",
+		"Live links",
+		"62 ms",
+		"missing",
+		"Local transport candidates",
+		"UDP IPv4 udp4 198.51.100.4:41234",
+		"noise timeout 4s ago",
+	} {
+		if !strings.Contains(sinaCard, want) {
+			t.Errorf("sina node card missing %q:\n%s", want, sinaCard)
+		}
+	}
+	homeCard := renderNodeCard(blockedNodes[4], nameOf, false, time.Now(), false)
+	if !strings.Contains(homeCard, "15 (bbbbbbbb) · different") {
+		t.Errorf("different-roster node card did not report revision mismatch:\n%s", homeCard)
+	}
+	// Same version number with a different hash must also report Different roster.
+	branchNodes := buildNetworkNodes(statusBlocked, service, source, true, false)
+	branchTopo := *blockedTopo
+	branchTopo.Nodes = slices.Clone(blockedTopo.Nodes)
+	branchTopo.Nodes[4].Revision = branchRev
+	applyNetworkTopology(nil, branchNodes, source, rev, &branchTopo, 0)
+	if !branchNodes[4].DifferentRoster || !strings.Contains(networkNodeNote(branchNodes[4]), "Different roster: 14 (cccccccc)") {
+		t.Fatalf("same-version branch conflict was not labeled Different roster: %+v %q", branchNodes[4], networkNodeNote(branchNodes[4]))
+	}
+
+	// Case 3: Offline relay (bowie) stays offline without false Missing alarms;
+	// a reachable relay whose LSA has not arrived yet is Pending ("awaiting LSA"),
+	// not Offline.
+	statusRelayDown := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", NextHop: 2, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 3, Name: "bowie", LastSeenMS: &age, Functions: roster.Functions{Relay: true}},
+			{ID: 4, Name: "sina", NextHop: 2, Functions: roster.Functions{Exit: true}},
+		},
+	}
+	relayDownNodes := buildNetworkNodes(statusRelayDown, service, &roster.Source{Nodes: source.Nodes[:4]}, true, true)
+	applyNetworkTopology(statusRelayDown, relayDownNodes, &roster.Source{Nodes: source.Nodes[:4]}, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}, {Peer: 4, CostMS: 40}}},
+			{ID: 4, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 40}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 4, NextHop: 2, Admitted: true},
+		},
+	}, 4)
+	if relayDownNodes[0].degraded() || relayDownNodes[1].degraded() || relayDownNodes[3].degraded() {
+		t.Fatalf("offline relay triggered false degradation on healthy nodes: %+v", relayDownNodes)
+	}
+	if got := relayDownNodes[3].RelayHealth; got == nil || got.Connected != 1 || got.Expected != 2 || len(got.Missing) != 0 || !slices.Equal(got.Offline, []string{"bowie"}) {
+		t.Fatalf("unexpected sina relay health when bowie is offline: %+v", got)
+	}
+	sinaOfflineRelayCard := renderNodeCard(relayDownNodes[3], nameOf, false, time.Now(), false)
+	if !strings.Contains(sinaOfflineRelayCard, "offline") || strings.Contains(sinaOfflineRelayCard, "missing") {
+		t.Errorf("sina card should mark offline relay as offline, not missing:\n%s", sinaOfflineRelayCard)
+	}
+
+	// Reachable relay bowie (Direct) without an accepted LSA yet must show
+	// "awaiting LSA", never "offline" or "missing".
+	statusPendingLSA := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", NextHop: 2, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 3, Name: "bowie", NextHop: 3, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+		},
+	}
+	pendingNodes := buildNetworkNodes(statusPendingLSA, service, &roster.Source{Nodes: source.Nodes[:3]}, true, true)
+	applyNetworkTopology(statusPendingLSA, pendingNodes, &roster.Source{Nodes: source.Nodes[:3]}, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 3, NextHop: 3, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+		},
+	}, 1)
+	if pendingNodes[0].degraded() {
+		t.Fatalf("relay awaiting LSA triggered false degradation: %+v", pendingNodes[0])
+	}
+	if got := pendingNodes[0].RelayHealth; got == nil || !slices.Equal(got.Pending, []string{"bowie"}) || len(got.Offline) != 0 || len(got.Missing) != 0 {
+		t.Fatalf("reachable relay without LSA should be Pending, got %+v", got)
+	}
+	laptopPendingCard := renderNodeCard(pendingNodes[0], nameOf, false, time.Now(), false)
+	if !strings.Contains(laptopPendingCard, "awaiting LSA") || strings.Contains(laptopPendingCard, "offline") {
+		t.Errorf("card for reachable relay without LSA should show awaiting LSA:\n%s", laptopPendingCard)
+	}
+
+	// Direct link between Self and relay bowie is already usable AND both sides
+	// published LSAs, but the mutual edge 1 <-> 3 has not appeared in LSAs yet:
+	// must be Pending ("awaiting LSA"), not a false "Missing relay".
+	directPendingNodes := buildNetworkNodes(statusPendingLSA, service, &roster.Source{Nodes: source.Nodes[:3]}, true, true)
+	applyNetworkTopology(statusPendingLSA, directPendingNodes, &roster.Source{Nodes: source.Nodes[:3]}, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}, {Peer: 3, CostMS: 38}}},
+			{ID: 3, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 38}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 3, NextHop: 3, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+		},
+	}, 1)
+	if directPendingNodes[0].degraded() {
+		t.Fatalf("usable direct link awaiting mutual LSA triggered false Missing relay: %+v", directPendingNodes[0])
+	}
+	if got := directPendingNodes[0].RelayHealth; got == nil || !slices.Equal(got.Pending, []string{"bowie"}) || len(got.Missing) != 0 {
+		t.Fatalf("direct link awaiting mutual LSA should be Pending, got %+v", got)
+	}
+
+	// Case 4: Unadmitted transit relay (bowie=3 not in Status.Peers, reached via
+	// vedom=2 in topo.Routes) must be classified as online (Missing when absent
+	// from home=5), never Offline.
+	statusTransitRelay := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", NextHop: 2, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 5, Name: "home", NextHop: 2},
+		},
+	}
+	transitSource := &roster.Source{Nodes: []roster.SourceNode{source.Nodes[0], source.Nodes[1], source.Nodes[2], source.Nodes[4]}}
+	transitNodes := buildNetworkNodes(statusTransitRelay, service, transitSource, true, true)
+	applyNetworkTopology(statusTransitRelay, transitNodes, transitSource, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}, {Peer: 3, CostMS: 30}, {Peer: 5, CostMS: 25}}},
+			{ID: 3, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 30}}},
+			{ID: 5, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 25}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 3, NextHop: 2, Admitted: false},
+			{Peer: 5, NextHop: 2, Admitted: true},
+		},
+	}, 5)
+	if transitNodes[2].Observed {
+		t.Fatalf("unadmitted transit relay should stay Observed=false: %+v", transitNodes[2])
+	}
+	if got := transitNodes[3].RelayHealth; got == nil || !slices.Equal(got.Missing, []string{"bowie"}) || len(got.Offline) != 0 {
+		t.Fatalf("home should classify reachable transit relay bowie as Missing, not Offline: %+v", got)
+	}
+
+	// Case 5: Atomic route reconciliation updates both nodes and status.peers
+	// (plus status.usable_links) when a direct link comes up between StatusOp
+	// and TopologyOp.
+	statusBeforeLink := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", Functions: roster.Functions{Relay: true}},
+		},
+	}
+	reconcileSource := &roster.Source{Nodes: source.Nodes[:2]}
+	reconcileNodes := buildNetworkNodes(statusBeforeLink, service, reconcileSource, true, true)
+	applyNetworkTopology(statusBeforeLink, reconcileNodes, reconcileSource, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 18}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 18}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportWSS, UsableLinks: 1, Admitted: true},
+		},
+	}, 0)
+	if !reconcileNodes[1].hasRoute() || networkNodePath(reconcileNodes[1], nameOf) != "Direct (wss)" {
+		t.Fatalf("newly established direct link was not reconciled from TopologyOp: %+v", reconcileNodes[1])
+	}
+	if statusBeforeLink.UsableLinks != 1 || statusBeforeLink.Peers[1].NextHop != 2 || statusBeforeLink.Peers[1].UsableLinks != 1 {
+		t.Fatalf("status.peers disagreed with nodes after reconciliation: status=%+v", statusBeforeLink)
+	}
+	if got := reconcileNodes[0].RelayHealth; got == nil || got.Connected != 1 || got.Expected != 1 {
+		t.Fatalf("self relay health after reconciliation = %+v, want 1/1", got)
+	}
+
+	// If a peer reported a daemon issue during health polling and then lost its
+	// route before TopologyOp, STATUS must keep the issue alongside Last reply
+	// so the "!" mark is explained.
+	zeroAge := int64(0)
+	lostAfterHealth := networkNode{
+		ID:         2,
+		Name:       "vedom",
+		Observed:   true,
+		LastSeenMS: &zeroAge,
+		Issues:     []string{"DNS failed"},
+	}
+	if got := networkNodeMark(lostAfterHealth); got != "!" {
+		t.Fatalf("mark for lost peer with issue = %q, want !", got)
+	}
+	if got := networkNodeNote(lostAfterHealth); got != "DNS failed; Last reply <1s ago" {
+		t.Fatalf("note for lost peer with issue = %q, want %q", got, "DNS failed; Last reply <1s ago")
+	}
+
+	// Case 6: Isolated Self with HasLSA=false must keep HasLSA=false and nil
+	// LSARevision; isolated Self with an older signed LSA keeps that LSA revision.
+	statusIsolated := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", Functions: roster.Functions{Relay: true}},
+		},
+	}
+	isoNodes := buildNetworkNodes(statusIsolated, service, reconcileSource, true, false)
+	applyNetworkTopology(statusIsolated, isoNodes, reconcileSource, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{{ID: 1, HasLSA: false}},
+	}, 0)
+	if isoNodes[0].HasLSA || isoNodes[0].LSARevision != nil {
+		t.Fatalf("isolated self with HasLSA=false was marked HasLSA=true: %+v", isoNodes[0])
+	}
+	if got := isoNodes[0].RelayHealth; got == nil || got.Connected != 0 || got.Expected != 1 || !slices.Equal(got.Offline, []string{"vedom"}) {
+		t.Fatalf("isolated self relay health mismatch: %+v", got)
+	}
+	olderRev := ctl.Revision{Version: 13, Hash: strings.Repeat("dd", 32)}
+	isoSignedNodes := buildNetworkNodes(statusIsolated, service, reconcileSource, true, false)
+	applyNetworkTopology(statusIsolated, isoSignedNodes, reconcileSource, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{{ID: 1, HasLSA: true, Revision: olderRev}},
+	}, 0)
+	if !isoSignedNodes[0].HasLSA || isoSignedNodes[0].LSARevision == nil || *isoSignedNodes[0].LSARevision != olderRev || isoSignedNodes[0].DifferentRoster {
+		t.Fatalf("isolated self with signed LSA rev 13 reported wrong revision/status: %+v", isoSignedNodes[0])
+	}
+
+	// Case 7: Self missing an online relay is highlighted on This machine.
+	statusSelfDegraded := &ctl.Status{
+		NodeID: 1, State: "ready", DataReady: true, Accepted: rev, Target: rev,
+		Peers: []ctl.Peer{
+			{ID: 1, Name: "laptop", Self: true},
+			{ID: 2, Name: "vedom", NextHop: 2, UsableLinks: 1, Functions: roster.Functions{Relay: true}},
+			{ID: 3, Name: "bowie", NextHop: 2, Functions: roster.Functions{Relay: true}},
+		},
+	}
+	selfDegradedNodes := buildNetworkNodes(statusSelfDegraded, service, &roster.Source{Nodes: source.Nodes[:3]}, true, false)
+	applyNetworkTopology(statusSelfDegraded, selfDegradedNodes, &roster.Source{Nodes: source.Nodes[:3]}, rev, &ctl.Topology{
+		Self: 1, Revision: rev,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}}},
+			{ID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 20}, {Peer: 3, CostMS: 38}}},
+			{ID: 3, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 38}}},
+		},
+		Routes: []node.TopologyRoute{
+			{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+			{Peer: 3, NextHop: 2, Admitted: true},
+		},
+	}, 0)
+	if got := networkNodeMark(selfDegradedNodes[0]); got != "◐" {
+		t.Fatalf("degraded self mark = %q, want ◐", got)
+	}
+	if got := networkNodeNote(selfDegradedNodes[0]); got != "Missing relay: bowie" {
+		t.Fatalf("degraded self note = %q, want Missing relay: bowie", got)
+	}
+
+	// Case 8: Truncation when >3 relays are missing.
+	if got := formatMissingRelays([]string{"r1", "r2", "r3", "r4", "r5"}); got != "Missing relays: r1, r2, r3 (+2 more)" {
+		t.Fatalf("formatMissingRelays = %q", got)
+	}
+
+	// Case 9: collectNetworkTopology rejects mismatched roster revisions.
+	c, _ := testCLIWithBackend(t, topologyCLIHelperBackend{
+		topology: &node.TopologySnapshot{Self: 1, Revision: roster.Revision{Version: 15, Hash: roster.Key{0xcc}}},
+	})
+	snap := adminSnapshot{
+		live:        ctl.Response{Status: statusHealthy},
+		revision:    rev,
+		liveMatched: true,
+		source:      healthySource,
+		nodes:       buildNetworkNodes(statusHealthy, service, healthySource, true, false),
+	}
+	c.collectNetworkTopology(t.Context(), &snap, 0)
+	if snap.liveMatched {
+		t.Fatal("collectNetworkTopology did not clear liveMatched on revision mismatch")
+	}
+}
+
+func TestRelayChainExcludesSelfAndEnforcesMaxTTL(t *testing.T) {
+	// Even when Self (1) has Relay=true and a stale edge 1 <-> 4 appears in a
+	// topology snapshot, relayChain must never route "via 2 -> 1" back through Self.
+	topoWithStaleSelfEdge := &ctl.Topology{
+		Self: 1,
+		Nodes: []ctl.TopologyNode{
+			{ID: 1, Relay: true, HasLSA: true, Links: []node.TopologyLink{{Peer: 2, CostMS: 5}, {Peer: 4, CostMS: 5}}},
+			{ID: 2, Relay: true, HasLSA: true, Links: []node.TopologyLink{{Peer: 1, CostMS: 5}, {Peer: 3, CostMS: 20}}},
+			{ID: 3, Relay: true, HasLSA: true, Links: []node.TopologyLink{{Peer: 2, CostMS: 20}, {Peer: 4, CostMS: 20}}},
+			{ID: 4, HasLSA: true, Links: []node.TopologyLink{{Peer: 1, CostMS: 5}, {Peer: 3, CostMS: 20}}},
+		},
+	}
+	g := buildDiagnosticGraph(topoWithStaleSelfEdge)
+	if got := relayChain(g, 1, 2, 4); !slices.Equal(got, []uint8{2, 3}) {
+		t.Fatalf("relayChain routed back through Self or missed valid relay path: got %v, want [2 3]", got)
+	}
+
+	// Build a linear relay chain of length k between self=1 and dest=k+2:
+	// k=7 relays -> 8 hops (== wire.MaxTTL) is valid;
+	// k=8 relays -> 9 hops (> wire.MaxTTL) exceeds TTL and falls back to [firstHop].
+	buildChain := func(relays int) (*ctl.Topology, uint8) {
+		dest := uint8(relays + 2)
+		nodes := make([]ctl.TopologyNode, 0, relays+2)
+		for id := uint8(1); id <= dest; id++ {
+			var links []node.TopologyLink
+			if id > 1 {
+				links = append(links, node.TopologyLink{Peer: id - 1, CostMS: 10})
+			}
+			if id < dest {
+				links = append(links, node.TopologyLink{Peer: id + 1, CostMS: 10})
+			}
+			nodes = append(nodes, ctl.TopologyNode{ID: id, Relay: id > 1 && id < dest, HasLSA: true, Links: links})
+		}
+		return &ctl.Topology{Self: 1, Nodes: nodes}, dest
+	}
+
+	topo7, dest7 := buildChain(wire.MaxTTL - 1)
+	want7 := []uint8{2, 3, 4, 5, 6, 7, 8}
+	if got := relayChain(buildDiagnosticGraph(topo7), 1, 2, dest7); !slices.Equal(got, want7) {
+		t.Fatalf("MaxTTL-1 relay chain = %v, want %v", got, want7)
+	}
+
+	topo8, dest8 := buildChain(wire.MaxTTL)
+	if got := relayChain(buildDiagnosticGraph(topo8), 1, 2, dest8); !slices.Equal(got, []uint8{2}) {
+		t.Fatalf("over-TTL (%d relays, %d hops) chain = %v, want fallback [2]", wire.MaxTTL, wire.MaxTTL+1, got)
 	}
 }

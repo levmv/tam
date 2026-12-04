@@ -56,6 +56,7 @@ const (
 	RouteOp      = "route"
 	HealthOp     = "health"
 	RoutePlanOp  = "route_plan"
+	TopologyOp   = "topology"
 	ImportOp     = "roster_import"
 	ExportOp     = "roster_export"
 	ReserveOp    = "roster_reserve"
@@ -80,6 +81,9 @@ const RouteEditTimeout = 30 * time.Second
 // One copy of the port sets within the default 16K interval budget plus
 // names, rights and grant references for at most 253 peers.
 const maxAccessResponse = 1 << 20
+
+// Worst-case dense LSA graph across 254 members fits well under 4 MiB in JSON.
+const maxTopologyResponse = 4 << 20
 
 var (
 	errFrame         = errors.New("ctl: invalid frame")
@@ -120,7 +124,7 @@ func (r Request) valid() bool {
 		return false
 	}
 	switch r.Op {
-	case StatusOp:
+	case StatusOp, TopologyOp:
 		return r.Size == 0 && r.Timeout == 0
 	case PingOp:
 		return r.Target != "" && (r.Size == 0 || r.Size == 64 || r.Size == 1280) && r.Timeout >= 0 && r.Timeout <= MaxPingTimeout.Milliseconds()
@@ -439,6 +443,42 @@ type RoutePlan struct {
 	Candidates []node.CandidateStatus `json:"candidates,omitempty"`
 }
 
+type TopologyNode struct {
+	ID       uint8               `json:"node_id"`
+	Relay    bool                `json:"relay,omitzero"`
+	HasLSA   bool                `json:"has_lsa,omitzero"`
+	Revision Revision            `json:"revision"`
+	Links    []node.TopologyLink `json:"links,omitempty"`
+}
+
+type Topology struct {
+	Self       uint8                  `json:"self"`
+	Revision   Revision               `json:"revision"`
+	Nodes      []TopologyNode         `json:"nodes"`
+	Routes     []node.TopologyRoute   `json:"routes,omitempty"`
+	Candidates []node.CandidateStatus `json:"candidates,omitempty"`
+}
+
+func topology(s *node.TopologySnapshot) *Topology {
+	nodes := make([]TopologyNode, 0, len(s.Nodes))
+	for _, entry := range s.Nodes {
+		nodes = append(nodes, TopologyNode{
+			ID:       entry.NodeID,
+			Relay:    entry.Relay,
+			HasLSA:   entry.HasLSA,
+			Revision: revision(entry.Revision),
+			Links:    entry.Links,
+		})
+	}
+	return &Topology{
+		Self:       s.Self,
+		Revision:   revision(s.Revision),
+		Nodes:      nodes,
+		Routes:     s.Routes,
+		Candidates: s.Candidates,
+	}
+}
+
 type Response struct {
 	Version       int                `json:"schema_version"`
 	Status        *Status            `json:"status,omitempty"`
@@ -446,6 +486,7 @@ type Response struct {
 	Route         *Route             `json:"route,omitempty"`
 	Health        *wire.HealthReport `json:"health,omitempty"`
 	RoutePlan     *RoutePlan         `json:"route_plan,omitempty"`
+	Topology      *Topology          `json:"topology,omitempty"`
 	Revision      *Revision          `json:"revision,omitempty"`
 	SnapshotBytes int64              `json:"snapshot_bytes,omitzero"` // Raw document bytes follow a successful reservation.
 	Parents       []Revision         `json:"parents,omitempty"`       // Only a resolution reservation supplies parents.
@@ -561,8 +602,11 @@ func exchange(ctx context.Context, socket *net.UnixConn, request Request, input 
 	}
 	var response Response
 	responseSize := uint32(maxResponse)
-	if request.Op == AccessOp {
+	switch request.Op {
+	case AccessOp:
 		responseSize = maxAccessResponse
+	case TopologyOp:
+		responseSize = maxTopologyResponse
 	}
 	err := readFrame(socket, &response, responseSize)
 	if sent != nil {

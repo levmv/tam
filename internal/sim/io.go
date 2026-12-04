@@ -169,7 +169,8 @@ func (w *World) Dispatch(id HostID, a node.Action) (err error) {
 	case node.ReplyControl:
 		route, _ := a.Target.(wire.RouteReport)
 		plan, _ := a.Target.(*node.RoutePlan)
-		response := Response{At: w.now, ID: a.ControlID, Status: a.Status, Err: a.Err, Echo: a.Echo, Route: route, RoutePlan: plan, Peers: a.Peers}
+		topo, _ := a.Target.(*node.TopologySnapshot)
+		response := Response{At: w.now, ID: a.ControlID, Status: a.Status, Err: a.Err, Echo: a.Echo, Route: route, RoutePlan: plan, Topology: topo, Peers: a.Peers}
 		if report, ok := a.Target.(wire.HealthReport); ok {
 			response.Health = &report
 		}

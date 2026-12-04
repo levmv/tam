@@ -318,6 +318,10 @@ func (n *Node) Handle(now Time, ev Event, out *[]Action) {
 			*out = append(*out, n.controlRoutePlan(c))
 			return
 		}
+		if c.Kind == ControlTopology {
+			*out = append(*out, n.controlTopology(c))
+			return
+		}
 		if c.Kind == ControlIPv4RouteAdd || c.Kind == ControlIPv4RouteDel {
 			n.controlIPv4Route(c, out)
 			return

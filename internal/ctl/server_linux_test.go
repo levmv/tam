@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"tam/internal/node"
 	"tam/internal/roster"
+	"tam/internal/wire"
 )
 
 func TestSnapshotLengthOnlyAppearsOnReservation(t *testing.T) {
@@ -190,5 +193,101 @@ func TestControlSocketPermissionProblem(t *testing.T) {
 		if p == nil || p.Code != "access_denied" || p.Exit != ExitDenied || p.Message != tc.message {
 			t.Errorf("%s: unexpected problem %+v", tc.path, p)
 		}
+	}
+}
+
+type topologyBackend struct {
+	rejectingBackend
+	lastTarget string
+	snapshot   *node.TopologySnapshot
+	status     node.Action
+}
+
+func (b *topologyBackend) Control(_ context.Context, c node.Control) (node.Action, error) {
+	switch c.Kind {
+	case node.ControlStatus:
+		return b.status, nil
+	case node.ControlTopology:
+		b.lastTarget = c.Name
+		return node.Action{Target: b.snapshot}, nil
+	default:
+		return node.Action{}, node.ErrUnsupported
+	}
+}
+
+func TestTopologyAndStatusCompatibilityRoundTrip(t *testing.T) {
+	rev := roster.Revision{Version: 7, Hash: roster.Key{0x42}}
+	b := &topologyBackend{
+		status: node.Action{
+			Status: node.Status{DataReady: true, Accepted: rev, Target: rev},
+			Peers: []node.PeerStatus{
+				{ID: 1, Name: "laptop", Self: true},
+				{ID: 4, Name: "sina", NextHop: 4, UsableLinks: 1},
+			},
+		},
+		snapshot: &node.TopologySnapshot{
+			Self:     1,
+			Revision: rev,
+			Nodes: []node.TopologyNode{
+				{NodeID: 1, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 2, CostMS: 24}, {Peer: 4, CostMS: 60}}},
+				{NodeID: 2, Relay: true, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 24}}},
+				{NodeID: 4, HasLSA: true, Revision: rev, Links: []node.TopologyLink{{Peer: 1, CostMS: 60}}},
+			},
+			Routes: []node.TopologyRoute{
+				{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+				{Peer: 3, NextHop: 2, Admitted: false},
+				{Peer: 4, NextHop: 4, Transport: wire.TransportWSS, UsableLinks: 1, Admitted: true},
+			},
+			Candidates: []node.CandidateStatus{
+				{Name: "udp4", Profile: roster.UDP, IPFamily: 4, Address: netip.MustParseAddrPort("198.51.100.4:41234"), Ready: false},
+			},
+		},
+	}
+	path := filepath.Join(t.TempDir(), "control.sock")
+	server, err := Listen(path, os.Getegid(), 1, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+
+	// StatusOp must preserve the exact v0.2.0 Peer JSON schema (no unknown
+	// fields such as "transport") so older CLI clients can still read it.
+	var frame bytes.Buffer
+	st, err := Call(ctx, path, Request{Op: StatusOp}, nil)
+	if err != nil || st.Error != nil || st.Status == nil || len(st.Status.Peers) != 2 {
+		t.Fatalf("unexpected status response: %+v err=%v", st, err)
+	}
+	if err := writeFrame(&frame, st, maxResponse); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(frame.Bytes(), []byte(`"transport"`)) {
+		t.Fatalf("StatusOp response added unexpected transport field: %s", frame.Bytes()[4:])
+	}
+
+	topo, err := Call(ctx, path, Request{Op: TopologyOp, Target: "4"}, nil)
+	if err != nil || topo.Error != nil || topo.Topology == nil {
+		t.Fatalf("unexpected topology response: %+v err=%v", topo, err)
+	}
+	if b.lastTarget != "4" || topo.Topology.Self != 1 || topo.Topology.Revision.Version != 7 || len(topo.Topology.Nodes) != 3 {
+		t.Fatalf("topology mismatch: target=%q topo=%+v", b.lastTarget, topo.Topology)
+	}
+	wantRoutes := []node.TopologyRoute{
+		{Peer: 2, NextHop: 2, Transport: wire.TransportUDP, UsableLinks: 1, Admitted: true},
+		{Peer: 3, NextHop: 2, Admitted: false},
+		{Peer: 4, NextHop: 4, Transport: wire.TransportWSS, UsableLinks: 1, Admitted: true},
+	}
+	if !topo.Topology.Nodes[0].HasLSA || !slices.Equal(topo.Topology.Routes, wantRoutes) {
+		t.Fatalf("unexpected topology routes/lsa fields: %+v", topo.Topology)
+	}
+	if len(topo.Topology.Candidates) != 1 || topo.Topology.Candidates[0].Name != "udp4" {
+		t.Fatalf("unexpected topology candidates: %+v", topo.Topology.Candidates)
 	}
 }

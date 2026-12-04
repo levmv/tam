@@ -252,6 +252,20 @@ func (s *Server) serveClient(parent context.Context, c *net.UnixConn) {
 			}
 		}
 		response.Error = Classify(err)
+	case TopologyOp:
+		a, err := s.backend.Control(ctx, node.Control{Kind: node.ControlTopology, Name: request.Target})
+		if err == nil {
+			if snap, ok := a.Target.(*node.TopologySnapshot); ok && snap != nil {
+				response.Topology = topology(snap)
+			} else {
+				err = errFrame
+			}
+		}
+		response.Error = Classify(err)
+		response.Version = Version
+		_ = c.SetWriteDeadline(deadline)
+		_ = writeFrame(c, response, maxTopologyResponse)
+		return
 	case MeshTargetOp:
 		backend, ok := s.backend.(interface{ MeshInterface() (string, int) })
 		if !ok {

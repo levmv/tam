@@ -186,6 +186,7 @@ const (
 	ControlRefreshRoster // Probe connected peers before reserving an administrative edit.
 	ControlRoute         // Ask Peer for its current route to RouteTarget.
 	ControlRoutePlan     // Read the local route and two LSA estimates for Name.
+	ControlTopology      // Read the accepted LSA topology, atomic route choices, and optional peer candidates.
 	ControlIPv4RouteAdd
 	ControlIPv4RouteDel
 	ControlMeshTarget // Resolve a visible application target and optional TCP grant.

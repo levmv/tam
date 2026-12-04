@@ -216,13 +216,36 @@ func peerHealthIssues(issues wire.HealthIssues) []string {
 }
 
 func networkNodeNote(entry networkNode) string {
-	switch {
-	case len(entry.Issues) != 0:
-		return strings.Join(entry.Issues, ", ")
-	case entry.HealthTimedOut:
-		return "No health reply"
-	case entry.Self || entry.hasRoute() || entry.LastSeenMS == nil:
-		return ""
+	var parts []string
+	if len(entry.Issues) != 0 {
+		parts = append(parts, strings.Join(entry.Issues, ", "))
 	}
-	return formatLastSeen(*entry.LastSeenMS)
+	if entry.HealthTimedOut {
+		parts = append(parts, "No health reply")
+	}
+	if entry.Self || entry.hasRoute() || entry.HasLSA {
+		if entry.RelayHealth != nil && len(entry.RelayHealth.Missing) != 0 {
+			parts = append(parts, formatMissingRelays(entry.RelayHealth.Missing))
+		}
+		if entry.DifferentRoster {
+			if entry.LSARevision != nil && entry.LSARevision.Version != 0 {
+				parts = append(parts, "Different roster: "+shortRevision(*entry.LSARevision))
+			} else {
+				parts = append(parts, "Different roster")
+			}
+		}
+	} else if entry.LastSeenMS != nil {
+		parts = append(parts, formatLastSeen(*entry.LastSeenMS))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func formatMissingRelays(missing []string) string {
+	if len(missing) == 1 {
+		return "Missing relay: " + missing[0]
+	}
+	if len(missing) > 3 {
+		return fmt.Sprintf("Missing relays: %s (+%d more)", strings.Join(missing[:3], ", "), len(missing)-3)
+	}
+	return "Missing relays: " + strings.Join(missing, ", ")
 }
