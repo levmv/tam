@@ -263,7 +263,7 @@ func helpRegistry() map[string]helpDoc {
 			usage:       []string{"tam vpn on [--exit PEER]"},
 			description: "Enables full-tunnel VPN (blocking direct internet egress; tunnels IPv4 and, when the selected exit enables --exit-ipv6, public IPv6). When --exit PEER is given, validates the exit before applying so an invalid, self or denied exit leaves the local proxy exit unchanged.",
 			flags:       registerVPNOnFlags,
-			scriptNote:  "Exit code 0 confirms routing, firewall and DNS setup; exit code 5 means VPN and the selected exit were applied locally, but system DNS setup is incomplete (see tam vpn status). Safe to repeat.",
+			scriptNote:  "Exit code 0 confirms routing, firewall and automatic system DNS setup (in manual or --no-system-dns mode, system DNS is not configured or verified); exit code 5 means VPN and the selected exit were applied locally, but automatic system DNS setup is incomplete (see tam vpn status). Safe to repeat.",
 			examples:    []string{"tam vpn on", "tam vpn on --exit exit-1"},
 		},
 		"vpn off": {
@@ -272,7 +272,7 @@ func helpRegistry() map[string]helpDoc {
 			summary:     "Disable full-tunnel VPN",
 			usage:       []string{"tam vpn off"},
 			description: "Disables full-tunnel VPN and restores direct internet routing and external DNS while preserving mesh, .tam DNS and explicit routes. Existing VPN TCP connections are retained for up to 15 minutes for resumption on the same exit.",
-			scriptNote:  "Safe to repeat; succeeds even when the exit or systemd-resolved is unavailable.",
+			scriptNote:  "Safe to repeat; disables VPN routing even when the exit or systemd-resolved is unavailable (returns exit code 5 if automatic system DNS cleanup did not complete).",
 		},
 		"exit": {
 			path:        "exit",

@@ -416,6 +416,7 @@ type daemonFlags struct {
 	id                   uint
 	gid                  int
 	maxMbps, exitMaxMbps uint64
+	noSystemDNS          bool
 	bridges              []netpolicy.Bridge
 }
 
@@ -427,6 +428,7 @@ func (o *daemonFlags) register(fs *flag.FlagSet) {
 	fs.Uint64Var(&o.maxMbps, "max-mbps", 0, "total transit DATA limit in Mbps (0 disables the limit)")
 	fs.Uint64Var(&o.exitMaxMbps, "exit-max-mbps", 0, "local internet exit ceiling in Mbps (0 leaves the roster limit)")
 	fs.StringVar(&o.proxyDNS, "proxy-dns", "", "IPv4 upstream for tam DNS and proxy name resolution")
+	fs.BoolVar(&o.noSystemDNS, "no-system-dns", false, "disable automatic systemd-resolved management (keep tam's local DNS listener)")
 	fs.Func("bridge", "Linux bridge and connected subnet (repeatable)", func(value string) error {
 		name, subnet, _ := strings.Cut(value, "=")
 		prefix, err := netip.ParsePrefix(subnet)
@@ -487,7 +489,7 @@ func (c *cli) daemon(ctx context.Context, args []string) int {
 	if id8 == 0 && !joined {
 		id8 = 1
 	}
-	d, err := daemon.Open(daemon.Config{Directory: *dir, Keys: key, Join: joined,
+	d, err := daemon.Open(daemon.Config{Directory: *dir, Keys: key, Join: joined, NoSystemDNS: opts.noSystemDNS,
 		Network: netpolicy.Config{Service: pins, SelfID: id8, Interface: *iface, IPv4Exit: true, IPv6Exit: true, SOCKS: true, DNS: true, ProxyDNS: upstreams, Bridges: bridges},
 		Limits:  roster.DefaultLimits(), TransitMaxMbps: uint32(*maxMbps), ExitMaxMbps: uint32(*exitMaxMbps)})
 	if err != nil {

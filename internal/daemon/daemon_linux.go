@@ -48,6 +48,7 @@ type Config struct {
 	Network        netpolicy.Config
 	Limits         roster.Limits
 	Join           bool   // Load the prepared key and invitation under the directory lock.
+	NoSystemDNS    bool   // Disable automatic systemd-resolved management while keeping tam's local DNS listener.
 	TransitMaxMbps uint32 // Forwarded DATA limit, as in node.Env.
 	ExitMaxMbps    uint32 // Local ceiling on the total Internet exit rate.
 }

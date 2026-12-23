@@ -201,6 +201,9 @@ func (d *Daemon) ChangeVPN(ctx context.Context, c node.Control) error {
 }
 
 func (r *resolvedRuntime) waitVPN(ctx context.Context) error {
+	if r.disabled {
+		return nil
+	}
 	query, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	for {

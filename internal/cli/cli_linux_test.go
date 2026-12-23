@@ -77,6 +77,9 @@ func TestHelpOutputAndSSHPassthrough(t *testing.T) {
 	if code, out, stderr := run("vpn", "on", "--help"); code != ctl.ExitOK || !strings.Contains(out, "exit code 5") || stderr != "" {
 		t.Fatalf("tam vpn on --help should explain DNS exit code 5: %d %q %q", code, out, stderr)
 	}
+	if code, out, stderr := run("daemon", "--help"); code != ctl.ExitOK || !strings.Contains(out, "--no-system-dns") || stderr != "" {
+		t.Fatalf("tam daemon --help should advertise --no-system-dns: %d %q %q", code, out, stderr)
+	}
 	args := []string{"--socket", filepath.Join(t.TempDir(), "missing.sock"), "ssh", "peer", "echo", "--help"}
 	if code, out, stderr := run(args...); code != ctl.ExitLocal || !strings.Contains(stderr, "Cannot reach the local tam daemon") {
 		t.Fatalf("SSH with a remote help flag returned %d: %q %q", code, out, stderr)
@@ -143,7 +146,7 @@ func TestMigrationHints(t *testing.T) {
 func TestDaemonStartReportsMissingStateDirectory(t *testing.T) {
 	var out, stderr bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "missing-state")
-	args := []string{"daemon", "--ctl-gid", "0", "--state-dir", missing}
+	args := []string{"daemon", "--ctl-gid", "0", "--no-system-dns", "--state-dir", missing}
 	if code := Run(t.Context(), args, nil, &out, &stderr); code != ctl.ExitLocal || out.Len() != 0 ||
 		!strings.Contains(stderr.String(), "Unable to load the prepared node identity") || !strings.Contains(stderr.String(), missing) {
 		t.Fatalf("daemon returned %d: %q %q", code, &out, &stderr)
@@ -165,6 +168,7 @@ func TestSystemDNSStatusOnlyShowsExceptions(t *testing.T) {
 		{"ready", ""},
 		{"pending", "system DNS: pending\n"},
 		{"manual", "system DNS: manual\n"},
+		{"disabled", "system DNS: disabled\n"},
 		{"probe_failed", "system DNS: probe failed\n"},
 	} {
 		var out strings.Builder

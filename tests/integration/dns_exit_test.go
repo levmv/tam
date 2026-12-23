@@ -61,6 +61,7 @@ func TestExitDNS(t *testing.T) {
 	}
 	const upstream = "198.51.100.2:5300"
 	seen, release := startDNSUpstream(t, upstream)
+	client.daemonArgs = []string{"--no-system-dns"}
 	exit.daemonArgs = []string{"--proxy-dns", upstream}
 	var foreign *net.UDPConn
 	inHostNamespace(t, exit.testHost, func() error {
@@ -74,6 +75,7 @@ func TestExitDNS(t *testing.T) {
 	for _, h := range hosts {
 		waitStatus(t, h, func(s *ctl.Status) bool { return s.DataReady })
 	}
+	waitStatus(t, client, func(s *ctl.Status) bool { return s.DataReady && s.SystemDNS == "disabled" })
 	waitMesh(t, client)
 	exit4, _ := f.Service.Address(2, false, false)
 	exit6, _ := f.Service.Address(2, true, false)

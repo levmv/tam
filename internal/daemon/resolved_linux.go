@@ -35,6 +35,7 @@ type resolverState uint8
 const (
 	resolverStarting resolverState = iota
 	resolverManual
+	resolverDisabled
 	resolverUnavailable
 	resolverConflict
 	resolverSetupFailed
@@ -42,7 +43,7 @@ const (
 	resolverReady
 )
 
-var resolverStates = [...]string{"pending", "manual", "resolved_unavailable", "domain_conflict", "setup_failed", "probe_failed", "ready"}
+var resolverStates = [...]string{"pending", "manual", "disabled", "resolved_unavailable", "domain_conflict", "setup_failed", "probe_failed", "ready"}
 var errResolvedConflict = errors.New("another resolver configuration conflicts with the mesh DNS link")
 
 type resolvedTarget struct {
@@ -79,16 +80,22 @@ type resolvedManaged struct {
 
 // Only the worker talks to D-Bus. Link changes and DNS probes never wait in
 // the daemon's packet loop. The TUN link owns the settings until it closes.
+// When disabled (--no-system-dns), index is still retained for local DNS
+// sockets while systemd-resolved management stays inactive.
 type resolvedRuntime struct {
-	name    string
-	index   int
-	changed chan struct{}
-	checked chan struct{}
-	target  atomic.Pointer[resolvedTarget]
-	result  atomic.Pointer[resolvedResult]
+	name     string
+	index    int
+	disabled bool
+	changed  chan struct{}
+	checked  chan struct{}
+	target   atomic.Pointer[resolvedTarget]
+	result   atomic.Pointer[resolvedResult]
 }
 
 func (r *resolvedRuntime) status() string {
+	if r.disabled {
+		return resolverStates[resolverDisabled]
+	}
 	if result := r.result.Load(); result != nil && result.target == r.target.Load() {
 		return resolverStates[result.state]
 	}
@@ -96,6 +103,9 @@ func (r *resolvedRuntime) status() string {
 }
 
 func (r *resolvedRuntime) update(policy *node.Policy, server netip.Addr, vpn bool, remote netip.AddrPort) {
+	if r.disabled {
+		return
+	}
 	reverse := meshReverseZones(policy.Service)
 	if old := r.target.Load(); old != nil {
 		if old.vpn == vpn && old.remote == remote && old.reverse == reverse && slices.Equal(old.names, policy.View.Names) &&
@@ -113,6 +123,9 @@ func (r *resolvedRuntime) update(policy *node.Policy, server netip.Addr, vpn boo
 }
 
 func (r *resolvedRuntime) refresh() {
+	if r.disabled {
+		return
+	}
 	for current := r.target.Load(); current != nil; current = r.target.Load() {
 		next := *current
 		if r.target.CompareAndSwap(current, &next) {

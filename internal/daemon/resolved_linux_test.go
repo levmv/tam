@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"context"
+	"net/netip"
 	"slices"
 	"testing"
 
+	"tam/internal/node"
 	"tam/internal/roster"
 )
 
@@ -84,5 +87,38 @@ func TestResolvedMeshDomainsAndAnchors(t *testing.T) {
 	wantAnchors := []string{"tam", reverse[0], reverse[1], "app.example.test"}
 	if !slices.Equal(wanted, wantAnchors) || !slices.Equal(owned, wantAnchors) {
 		t.Fatalf("resolvedAnchors = (%v, %v), want %v", wanted, owned, wantAnchors)
+	}
+}
+
+func TestResolvedDisabledSkipsManagement(t *testing.T) {
+	d := newDNSRuntime(t.Context(), "tam0", 7, &proxyDNSRuntime{}, false, true)
+	defer d.stop()
+	if d.resolved.index != 7 {
+		t.Fatalf("resolved.index = %d, want 7", d.resolved.index)
+	}
+	if got := d.resolved.status(); got != "disabled" {
+		t.Fatalf("status = %q, want %q", got, "disabled")
+	}
+	policy := &node.Policy{
+		Service: roster.Service{
+			IPv4: netip.MustParsePrefix("10.77.0.0/24"),
+			IPv6: netip.MustParsePrefix("fd00:1:2::/48"),
+		},
+		View: roster.NodeView{
+			Self: roster.LocalNode{Identity: roster.Identity{NodeID: 1}},
+		},
+	}
+	d.resolved.update(policy, netip.MustParseAddr("10.77.0.1"), true, netip.MustParseAddrPort("10.77.0.2:53"))
+	d.resolved.refresh()
+	if d.resolved.target.Load() != nil {
+		t.Fatal("disabled resolvedRuntime recorded a target")
+	}
+	if got := d.resolved.status(); got != "disabled" {
+		t.Fatalf("status after update = %q, want %q", got, "disabled")
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := d.resolved.waitVPN(cancelled); err != nil {
+		t.Fatalf("waitVPN returned %v, want nil when disabled", err)
 	}
 }

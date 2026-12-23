@@ -26,7 +26,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	var workers sync.WaitGroup
 	d.streams = newStreamRuntime(d, ctx)
 	if d.config.Network.DNS {
-		d.dns = newDNSRuntime(ctx, d.config.Network.Interface, d.tunIndex, &d.proxyDNS, d.config.Network.SOCKS)
+		d.dns = newDNSRuntime(ctx, d.config.Network.Interface, d.tunIndex, &d.proxyDNS, d.config.Network.SOCKS, d.config.NoSystemDNS)
 		d.dns.bridges = &d.bridges
 		d.dns.setVPN(d.vpn.VPNSettings)
 		workers.Go(func() { d.watchResume(ctx) })
@@ -305,7 +305,7 @@ func (d *Daemon) addStatusIssues(status *node.Status) {
 	if d.dns != nil {
 		status.DNSErr = d.dns.err
 		status.SystemDNS = resolverStates[resolverStarting]
-		if d.dns.policy != nil {
+		if d.dns.resolved.disabled || d.dns.policy != nil {
 			status.SystemDNS = d.dns.resolved.status()
 		}
 	}

@@ -62,11 +62,15 @@ type dnsRuntime struct {
 	wg            sync.WaitGroup
 }
 
-func newDNSRuntime(ctx context.Context, name string, index int, upstreams *proxyDNSRuntime, exit bool) *dnsRuntime {
+func newDNSRuntime(ctx context.Context, name string, index int, upstreams *proxyDNSRuntime, exit, noSystemDNS bool) *dnsRuntime {
 	d := &dnsRuntime{ctx: ctx, retry: node.Never, tcp: make(chan struct{}, maxCatalogTCP),
 		upstreams: upstreams, exit: exit, external: newDNSForwarder(),
-		resolved: resolvedRuntime{name: name, index: index, changed: make(chan struct{}, 1), checked: make(chan struct{}, 1)}}
-	d.wg.Go(func() { d.resolved.run(ctx) })
+		resolved: resolvedRuntime{name: name, index: index, disabled: noSystemDNS}}
+	if !noSystemDNS {
+		d.resolved.changed = make(chan struct{}, 1)
+		d.resolved.checked = make(chan struct{}, 1)
+		d.wg.Go(func() { d.resolved.run(ctx) })
+	}
 	return d
 }
 
