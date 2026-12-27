@@ -39,7 +39,7 @@ type HealthIssues uint8
 const (
 	HealthMesh HealthIssues = 1 << iota
 	HealthDNS
-	HealthProxy
+	HealthProxy // A local, mesh, or mobile proxy listener failed.
 	HealthRoster
 	healthIssueMask = HealthMesh | HealthDNS | HealthProxy | HealthRoster
 )

@@ -160,7 +160,7 @@ Daily local commands never prompt for the network key:
 |---|---|
 | `tam status` | Local mesh, VPN, DNS, explicit routes, live peer paths, and issues |
 | `tam ping PEER` | End-to-end encrypted RTT, packet loss, and observed path in both directions |
-| `tam check [PEER] [--tcp PORT]` | Local readiness, transport candidate probes, path trace, or TCP port test |
+| `tam check [PEER] [--tcp PORT]` | Local readiness and DNS, transport probes, [path diagnostics](docs/networking.md#diagnosing-a-connection), or TCP port test |
 | `tam node list` | Locally visible node names and mesh IPv4/IPv6 addresses |
 | `tam allow local` | Effective inbound and outbound grants applied on this host |
 

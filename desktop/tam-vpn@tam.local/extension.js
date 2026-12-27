@@ -7,6 +7,12 @@ import {QuickToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quick
 
 const tam = '/usr/local/bin/tam';
 const refreshInterval = 2;
+const dnsSubtitles = new Map([
+    ['ready', 'Connected'],
+    ['pending', 'Checking DNS…'],
+    ['manual', 'Manual DNS'],
+    ['disabled', 'DNS management off'],
+]);
 
 async function vpnCommand(action) {
     const proc = Gio.Subprocess.new(
@@ -132,12 +138,14 @@ class VPNButton {
             this.item.subtitle = '';
         else if (vpn.exit?.state === 'connecting')
             this.item.subtitle = 'Connecting…';
+        else if (vpn.exit?.state === 'unconfirmed')
+            this.item.subtitle = 'Exit unconfirmed';
         else if (vpn.exit?.state !== 'reachable')
             this.item.subtitle = 'Exit unavailable';
-        else if (this._status.system_dns !== 'ready')
+        else if (this._status.issues?.some(issue => issue.component === 'dns'))
             this.item.subtitle = 'Check DNS';
         else
-            this.item.subtitle = 'Connected';
+            this.item.subtitle = dnsSubtitles.get(this._status.system_dns) ?? 'Check DNS';
     }
 }
 

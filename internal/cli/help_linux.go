@@ -231,7 +231,7 @@ func helpRegistry() map[string]helpDoc {
 			usage:       []string{"tam check [PEER] [FLAGS]"},
 			description: "Without PEER, checks local daemon readiness and system DNS. With PEER, probes short and full ECHO, inspects transport candidates, and traces forward and return paths. With --tcp PORT, checks access rights and tests TCP connect over mesh IPv4 and IPv6.",
 			flags:       registerCheckFlags,
-			scriptNote:  "Returns exit code 0 on full success, 5 on partial success (e.g. route changed or one address family failed), 3 if denied by policy, 4 on network failure.",
+			scriptNote:  "Without PEER, returns 1 for local problems or 5 if only automatic system DNS failed. Manual, disabled and pending DNS states alone return 0. With PEER, returns 0 on success, 5 on partial success (e.g. route changed or one address family failed), 3 if denied by policy, 4 on network failure.",
 			examples:    []string{"tam check", "tam check home", "tam check home --tcp 3000"},
 		},
 		"vpn": {

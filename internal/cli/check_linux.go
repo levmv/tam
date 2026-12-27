@@ -97,6 +97,8 @@ func (c *cli) check(ctx context.Context, args []string) int {
 		code := ctl.ExitOK
 		if !r.Status.DataReady || len(r.Status.Issues) > 0 {
 			code = ctl.ExitLocal
+		} else if node.SystemDNSFailed(r.Status.SystemDNS) {
+			code = ctl.ExitPartial
 		}
 		return c.printCheck(result, code)
 	}

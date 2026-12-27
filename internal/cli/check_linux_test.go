@@ -139,6 +139,31 @@ func testCLIWithBackend(t *testing.T, backend ctl.Backend) (*cli, *bytes.Buffer)
 	return &cli{out: out, errOut: io.Discard, json: true, socket: path}, out
 }
 
+func TestLocalCheckSystemDNS(t *testing.T) {
+	check := func(name string, status node.Status, want int) {
+		t.Run(name, func(t *testing.T) {
+			c, out := testCLIWithBackend(t, statusBackend{Status: status})
+			if code := c.check(t.Context(), nil); code != want {
+				t.Fatalf("exit %d, want %d, output %s", code, want, out)
+			}
+			var result checkResult
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Status == nil || result.Status.SystemDNS != status.SystemDNS {
+				t.Fatalf("missing DNS state in check output: %s", out)
+			}
+		})
+	}
+	check("unreported", node.Status{DataReady: true}, ctl.ExitOK)
+	for _, state := range []string{"ready", "manual", "disabled", "pending"} {
+		check(state, node.Status{DataReady: true, SystemDNS: state}, ctl.ExitOK)
+	}
+	for _, state := range []string{"resolved_unavailable", "domain_conflict", "setup_failed", "probe_failed"} {
+		check(state, node.Status{DataReady: true, SystemDNS: state}, ctl.ExitPartial)
+	}
+	// A local failure takes precedence over an automatic DNS failure.
+	check("mesh_unready", node.Status{SystemDNS: "setup_failed"}, ctl.ExitLocal)
+	check("local_error", node.Status{DataReady: true, SystemDNS: "probe_failed", DNSErr: node.ErrExitDNSUpstream}, ctl.ExitLocal)
+}
+
 func TestCheckDoesNotRenewDeadlineForOtherProbes(t *testing.T) {
 	b := &checkDeadlineBackend{requests: make(chan node.ControlKind, 4)}
 	c, out := testCLIWithBackend(t, b)

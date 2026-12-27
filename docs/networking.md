@@ -192,6 +192,20 @@ sudo systemctl restart tam.service
 
 ## Administration and Recovery
 
+### Diagnosing a Connection
+
+Start with `tam status` and check the `PATH` column (for example, `Direct` or `via relay-1`). It reads local state without sending probes. Checking or pinging a peer can wake an idle direct link and change the route.
+
+```sh
+tam status
+tam check edge-1           # Test small and full-size packets and trace both directions
+tam ping edge-1 --count 4  # Check latency and packet loss
+```
+
+When a relay path is available, tam can close idle direct links between non-relay peers. Idle end-to-end sessions also expire. A relay path or **Exit unconfirmed** in GNOME can therefore be normal after a quiet period. New traffic prompts tam to reconnect.
+
+`tam network` and `tam node show edge-1` also probe peers for health reports. If a peer reports `Proxy failed`, run `tam status` on that host to identify the affected local, mesh or mobile listener. If the port is busy, tam retries automatically.
+
 ### Upgrading `tam`
 
 Download or build the new binary and run its installer ([upgrade test](../tests/systemd/upgrade.sh)):

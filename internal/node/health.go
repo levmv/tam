@@ -20,6 +20,17 @@ func (e *sessionEngine) notePeerReply(p *peerState, arrival Time) {
 	}
 }
 
+// SystemDNSFailed classifies explicit failures of automatic DNS management
+// for both local checks and peer health. An unverified or pending setup is
+// not evidence of failure.
+func SystemDNSFailed(state string) bool {
+	switch state {
+	case "resolved_unavailable", "domain_conflict", "setup_failed", "probe_failed":
+		return true
+	}
+	return false
+}
+
 func (n *Node) healthIssues() wire.HealthIssues {
 	status := n.Status()
 	if n.env.StatusIssues != nil {
@@ -29,14 +40,10 @@ func (n *Node) healthIssues() wire.HealthIssues {
 	if !status.DataReady || status.Err != nil || status.PolicyErr != nil || status.ViewErr != nil || status.NetworkErr != nil {
 		issues |= wire.HealthMesh
 	}
-	switch status.SystemDNS {
-	case "resolved_unavailable", "domain_conflict", "setup_failed", "probe_failed":
+	if status.DNSErr != nil || SystemDNSFailed(status.SystemDNS) {
 		issues |= wire.HealthDNS
 	}
-	if status.DNSErr != nil {
-		issues |= wire.HealthDNS
-	}
-	if status.LocalProxyErr != nil || status.MeshProxyErr != nil {
+	if status.LocalProxyErr != nil || status.MeshProxyErr != nil || status.MobileErr != nil {
 		issues |= wire.HealthProxy
 	}
 	if status.RosterErr != nil || status.EditErr != nil {

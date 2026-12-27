@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 func TestPeerHealthOverRelay(t *testing.T) {
 	var world *World
 	var suspended time.Duration
+	var mobileErr error
 	wallNow := func() time.Time {
 		elapsed := suspended
 		if world != nil {
@@ -31,7 +33,10 @@ func TestPeerHealthOverRelay(t *testing.T) {
 		return node.New(env, state)
 	}, nil, func(env node.Env, state node.LoadedState) node.Engine {
 		env.WallNow = wallNow
-		env.StatusIssues = func(status *node.Status) { status.DNSErr = node.ErrExitDNSUpstream }
+		env.StatusIssues = func(status *node.Status) {
+			status.DNSErr = node.ErrExitDNSUpstream
+			status.MobileErr = mobileErr
+		}
 		return node.New(env, state)
 	})
 	world = s.w
@@ -89,8 +94,9 @@ func TestPeerHealthOverRelay(t *testing.T) {
 	if len(wake.Peers) != 1 || wake.Peers[0].LastReplyAge < node.Time(suspended) {
 		t.Fatalf("last-seen age omitted suspended time: %+v", wake.Peers)
 	}
+	mobileErr = errors.New("mobile listener unavailable")
 	if reply := query(8, s.f.Nodes[0].DHPublic(), wallNow().Add(time.Minute).Unix()); reply.Err != nil || reply.Health == nil ||
-		reply.Health.Issues != wire.HealthDNS || len(reply.Health.Traffic) != 1 || reply.Health.Traffic[0] != counters {
-		t.Fatalf("missing remote interface counters from the endpoint after suspend: %+v", reply)
+		reply.Health.Issues != wire.HealthDNS|wire.HealthProxy || len(reply.Health.Traffic) != 1 || reply.Health.Traffic[0] != counters {
+		t.Fatalf("unexpected endpoint health after suspend: %+v", reply.Health)
 	}
 }
