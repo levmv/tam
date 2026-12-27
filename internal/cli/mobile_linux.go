@@ -106,18 +106,17 @@ func (c *cli) mobileEntrySet(ctx context.Context, args []string) int {
 	if len(pos) != 1 || !validTarget(pos[0]) {
 		return c.usage(mobileEntryUsage)
 	}
-	socket, url := &opts.socket, &opts.url
 	target := pos[0]
-	if *socket == "none" {
+	if opts.socket == "none" {
 		return c.usage(`Use "tam mobile entry rm NODE" to remove a mobile entry`)
 	}
-	if *socket == "" && *url == "" {
+	if opts.socket == "" && opts.url == "" {
 		return c.usage(mobileEntryUsage)
 	}
-	if *url != "" && !roster.ValidWSSURL(*url) {
+	if opts.url != "" && !roster.ValidWSSURL(opts.url) {
 		return c.usage("Use a wss:// URL with a hostname and a path")
 	}
-	if *socket != "" && !roster.ValidWSSSocket(*socket) {
+	if opts.socket != "" && !roster.ValidWSSSocket(opts.socket) {
 		return c.usage("Use an absolute Unix socket path")
 	}
 	return c.change(ctx, func(_ *roster.Service, source *roster.Source) (string, error) {
@@ -131,14 +130,14 @@ func (c *cli) mobileEntrySet(ctx context.Context, args []string) int {
 		entry := roster.MobileEntry{Node: ref}
 		if exists {
 			entry = source.MobileEntries[pos]
-		} else if *socket == "" || *url == "" {
+		} else if opts.socket == "" || opts.url == "" {
 			return "", fmt.Errorf("use --wss-socket and --wss-url to set up the mobile entry on %s", n.Name)
 		}
-		if *socket != "" {
-			entry.Socket = *socket
+		if opts.socket != "" {
+			entry.Socket = opts.socket
 		}
-		if *url != "" {
-			entry.URL = *url
+		if opts.url != "" {
+			entry.URL = opts.url
 		}
 		if entry.MobileListener.Conflicts(n.Endpoints) {
 			return "", errors.New("the mobile entry needs its own socket and URL")
@@ -208,8 +207,7 @@ func (c *cli) addMobileProfile(ctx context.Context, args []string) int {
 	if err != nil {
 		return c.flagUsage(flags, err)
 	}
-	set := make(map[string]bool)
-	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	set := explicitFlags(flags)
 	if len(pos) != 1 || !validTarget(opts.entry) {
 		return c.usage("Expected mobile profile add NAME --entry NODE [--exit NODE] [--mesh]")
 	}
@@ -283,8 +281,7 @@ func (c *cli) setMobileProfile(ctx context.Context, args []string) int {
 	if !roster.ValidLabel(name) {
 		return c.usage("Invalid profile name. Use a lowercase name like phone.")
 	}
-	set := make(map[string]bool)
-	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	set := explicitFlags(flags)
 	if set["no-exit"] && !opts.noExit || set["no-mesh"] && !opts.noMesh {
 		return c.usage("boolean --no-* flags cannot be set to false")
 	}
@@ -357,7 +354,7 @@ func formatMobileRights(exit string, mesh bool) string {
 func describeMobileProfileRights(source *roster.Source, client roster.MobileClient) string {
 	var exit string
 	if client.Exit != (roster.NodeRef{}) {
-		exit = mobileNodeName(source, client.Exit)
+		exit = memberName(source, client.Exit)
 	}
 	return formatMobileRights(exit, client.Mesh)
 }
@@ -396,10 +393,6 @@ func removeMobileEntry(source *roster.Source, ref roster.NodeRef) []string {
 	return removed
 }
 
-func mobileNodeName(source *roster.Source, ref roster.NodeRef) string {
-	return selectorName(source, roster.Selector{Kind: "node", Node: &ref})
-}
-
 func (c *cli) listMobile(ctx context.Context) int {
 	entries := []mobileEntrySummaryRow{}
 	clients := []mobileProfileSummaryRow{}
@@ -409,17 +402,17 @@ func (c *cli) listMobile(ctx context.Context) int {
 			counts[client.Entry]++
 			row := mobileProfileSummaryRow{
 				Name:  client.Name,
-				Entry: mobileNodeName(source, client.Entry),
+				Entry: memberName(source, client.Entry),
 				Mesh:  client.Mesh,
 			}
 			if client.Exit != (roster.NodeRef{}) {
-				row.Exit = mobileNodeName(source, client.Exit)
+				row.Exit = memberName(source, client.Exit)
 			}
 			clients = append(clients, row)
 		}
 		for _, entry := range source.MobileEntries {
 			entries = append(entries, mobileEntrySummaryRow{
-				Node:     mobileNodeName(source, entry.Node),
+				Node:     memberName(source, entry.Node),
 				Profiles: counts[entry.Node],
 			})
 		}

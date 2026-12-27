@@ -302,7 +302,7 @@ func buildNetworkNodes(status *ctl.Status, service roster.Service, source *roste
 					if client.Entry == ref {
 						profile := mobileEntryProfile{Name: client.Name, Mesh: client.Mesh}
 						if client.Exit != (roster.NodeRef{}) {
-							profile.Exit = mobileNodeName(source, client.Exit)
+							profile.Exit = memberName(source, client.Exit)
 						}
 						detail.Profiles = append(detail.Profiles, client.Name)
 						detail.ProfileDetails = append(detail.ProfileDetails, profile)
@@ -406,16 +406,16 @@ func (c *cli) networkCommand(ctx context.Context, args []string) int {
 	profiles := make([]mobileProfileSummaryRow, 0, len(snap.source.MobileClients))
 	for _, cl := range snap.source.MobileClients {
 		profileCounts[cl.Entry]++
-		row := mobileProfileSummaryRow{Name: cl.Name, Entry: mobileNodeName(snap.source, cl.Entry), Mesh: cl.Mesh}
+		row := mobileProfileSummaryRow{Name: cl.Name, Entry: memberName(snap.source, cl.Entry), Mesh: cl.Mesh}
 		if cl.Exit != (roster.NodeRef{}) {
-			row.Exit = mobileNodeName(snap.source, cl.Exit)
+			row.Exit = memberName(snap.source, cl.Exit)
 		}
 		profiles = append(profiles, row)
 	}
 	entries := make([]mobileEntrySummaryRow, 0, len(snap.source.MobileEntries))
 	for _, e := range snap.source.MobileEntries {
 		entries = append(entries, mobileEntrySummaryRow{
-			Node:     mobileNodeName(snap.source, e.Node),
+			Node:     memberName(snap.source, e.Node),
 			Profiles: profileCounts[e.Node],
 		})
 	}

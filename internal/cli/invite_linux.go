@@ -77,25 +77,24 @@ func (c *cli) approveAndInvite(ctx context.Context, args []string, replace bool)
 	if len(pos) != 1 || opts.request != "" && opts.requestFile != "" {
 		return c.usage(fmt.Sprintf("Expected %s NAME with at most one request option", cmdName))
 	}
-	value, file, trusted, groups, preferred, options := &opts.request, &opts.requestFile, &opts.trusted, opts.groups, &opts.bootstrap, opts.node
 	name := pos[0]
 	if !roster.ValidNodeName(name) {
 		return c.usage("Invalid node name. Use a lowercase name like home-server.")
 	}
-	if *trusted {
-		groups = append(groups, "trusted")
+	if opts.trusted {
+		opts.groups = append(opts.groups, "trusted")
 	}
-	if strings.Contains(*value, ".") {
+	if strings.Contains(opts.request, ".") {
 		return c.usage(fmt.Sprintf("Run %s NAME and paste the live request at the prompt. A live request contains a secret.", cmdName))
 	}
 	var raw []byte
 	switch {
-	case *value != "":
-		raw = []byte(*value)
-	case *file == "" && terminalInput(c.in):
+	case opts.request != "":
+		raw = []byte(opts.request)
+	case opts.requestFile == "" && terminalInput(c.in):
 		raw, err = readSecret(ctx, -1, join.MaxLiveRequest, "Join request: ", "")
 	default:
-		raw, err = readInput(c.in, *file, join.MaxLiveRequest, false)
+		raw, err = readInput(c.in, opts.requestFile, join.MaxLiveRequest, false)
 	}
 	if err != nil {
 		return c.failure(err)
@@ -144,11 +143,11 @@ func (c *cli) approveAndInvite(ctx context.Context, args []string, replace bool)
 		if err != nil {
 			return nil, err
 		}
-		id, changed, err := approveNode(&service, source, request, name, groups, replace, local, func(n *roster.SourceNode) error {
-			if err := options.apply(flags, n, source); err != nil {
+		id, changed, err := approveNode(&service, source, request, name, opts.groups, replace, local, func(n *roster.SourceNode) error {
+			if err := opts.node.apply(flags, n, source); err != nil {
 				return err
 			}
-			if !options.noAddr && len(options.addresses) == 0 {
+			if !opts.node.noAddr && len(opts.node.addresses) == 0 {
 				var addresses []string
 				if !replace {
 					for _, endpoint := range request.Addresses {
@@ -165,7 +164,7 @@ func (c *cli) approveAndInvite(ctx context.Context, args []string, replace bool)
 					n.Endpoints = endpoints
 				}
 			}
-			return options.applySharedTCP(n)
+			return opts.node.applySharedTCP(n)
 		})
 		if err != nil {
 			return nil, err
@@ -175,8 +174,8 @@ func (c *cli) approveAndInvite(ctx context.Context, args []string, replace bool)
 			return nil, err
 		}
 		var preferredID uint8
-		if *preferred != "" {
-			idx := findNode(source, *preferred)
+		if opts.bootstrap != "" {
+			idx := findNode(source, opts.bootstrap)
 			if idx < 0 {
 				return nil, node.ErrUnknownPeer
 			}

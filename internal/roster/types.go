@@ -3,6 +3,7 @@ package roster
 import (
 	"errors"
 	"net/netip"
+	"slices"
 
 	"tam/internal/session/envelope"
 )
@@ -274,6 +275,12 @@ type Rights struct {
 
 func (r Rights) Empty() bool {
 	return len(r.TCP) == 0 && len(r.UDP) == 0 && !r.Echo && !r.Exit && !r.Lan
+}
+
+// Equal compares canonical grants. Nil and empty port lists both grant no ports.
+func (r Rights) Equal(other Rights) bool {
+	return r.Echo == other.Echo && r.Exit == other.Exit && r.Lan == other.Lan &&
+		slices.Equal(r.TCP, other.TCP) && slices.Equal(r.UDP, other.UDP)
 }
 
 // Proxy admits the service channel. The proxy checks Exit or Lan again for

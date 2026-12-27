@@ -117,6 +117,10 @@ func TestRosterKeepsBranchesAndRequiresFullMerge(t *testing.T) {
 	if st := s.status(0); st.Accepted != merged.Revision() || st.Branches != nil || st.EditErr != nil || !st.DataReady {
 		t.Fatalf("complete merge did not resolve the conflict: %+v", st)
 	}
+	advanceRoster(t, s, branchRaw)
+	if st := s.status(0); st.Accepted != merged.Revision() || st.Branches != nil || st.EditErr != nil {
+		t.Fatal("reimporting a merged ancestor rolled back the roster or reopened the conflict")
+	}
 	lateRaw, late := branchDocument(t, s, s.initial)
 	advanceRoster(t, s, lateRaw)
 	if st := s.status(0); st.Accepted != merged.Revision() || !st.Branches.Contains(late.Revision()) {

@@ -99,8 +99,7 @@ func (c *cli) listDNS(ctx context.Context) int {
 	rows := []row{}
 	reply, err := c.readAdminSource(ctx, func(_ *admin.Key, _ roster.Service, source *roster.Source) error {
 		for _, alias := range source.DNSAliases {
-			sel := roster.Selector{Kind: "node", Node: &alias.Node}
-			rows = append(rows, row{Name: alias.Name, Node: selectorName(source, sel)})
+			rows = append(rows, row{Name: alias.Name, Node: memberName(source, alias.Node)})
 		}
 		return nil
 	})

@@ -316,7 +316,7 @@ func checkSymmetry(views []roster.NodeView, byID *[256]*roster.NodeView) error {
 		for _, g := range v.Outbound {
 			peer := byID[g.Node.NodeID]
 			k, ok := slices.BinarySearchFunc(peer.Inbound, v.Self.Identity.NodeID, func(g roster.Grant, id uint8) int { return cmp.Compare(g.Node.NodeID, id) })
-			if !ok || !equalRights(g.Rights, peer.Inbound[k].Rights) || peer.Inbound[k].Node != v.Self.Identity.Ref() {
+			if !ok || !g.Rights.Equal(peer.Inbound[k].Rights) || peer.Inbound[k].Node != v.Self.Identity.Ref() {
 				return fmt.Errorf("acl: inconsistent grants: %w", roster.ErrValue)
 			}
 		}
@@ -329,8 +329,4 @@ func checkSymmetry(views []roster.NodeView, byID *[256]*roster.NodeView) error {
 		}
 	}
 	return nil
-}
-
-func equalRights(a, b roster.Rights) bool {
-	return a.Echo == b.Echo && a.Exit == b.Exit && a.Lan == b.Lan && slices.Equal(a.TCP, b.TCP) && slices.Equal(a.UDP, b.UDP)
 }

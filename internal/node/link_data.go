@@ -132,10 +132,6 @@ func (e *sessionEngine) receiveLinkData(packet Packet, m wire.LinkMessage, arriv
 		}
 		return false
 	}
-	if f.Type != wire.TypeProbe && f.Type != wire.TypeProbeReply {
-		n.status.Counters.NoSession++
-		return false
-	}
 	p, err := wire.DecodeProbe(f.Body, f.Type == wire.TypeProbeReply)
 	if err != nil || f.Flow != 0 {
 		n.status.Counters.InvalidPacket++

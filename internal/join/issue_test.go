@@ -11,7 +11,7 @@ import (
 	"tam/internal/testnet"
 )
 
-func TestIssueRequiresAdmittedReadyPeer(t *testing.T) {
+func TestChooseBootstrapRequiresAdmissionAndMatchingListener(t *testing.T) {
 	f, err := testnet.New([32]byte{63}, 2, true)
 	if err != nil {
 		t.Fatal(err)
@@ -48,41 +48,16 @@ func TestIssueRequiresAdmittedReadyPeer(t *testing.T) {
 	}
 	f.Source.Nodes[0].Endpoints[0].Addresses = nil
 	joining, peer = views()
-	if b, err := ChooseBootstrap(joining, peer); err != nil || b.Direction() != Listen {
+	b, err := ChooseBootstrap(joining, peer)
+	if err != nil || b.Direction() != Listen {
 		t.Fatalf("missing listen bootstrap: %v", err)
+	}
+	if b.Envelopes[0] != (BootstrapEnvelope{Local: envelope.Secret{2}, Peer: envelope.Secret{1}}) {
+		t.Fatal("listen bootstrap lost the receiving credentials")
 	}
 	f.Source.Nodes[1].Endpoints[0].Listen = netip.MustParseAddrPort("0.0.0.0:40001")
 	translated, other := views()
 	if _, err := ChooseBootstrap(translated, other); !errors.Is(err, ErrPeerPolicy) {
 		t.Fatalf("issued a listen invitation for a different local port: %v", err)
-	}
-	text, err := SignRequest(f.Nodes[1], [16]byte{14}, [2]netip.AddrPort{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := ParseRequest(text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	approved := roster.Revision{Version: 2, Hash: roster.Key{12}}
-	proof := PeerAcceptance{Peer: peer.Self.Identity.Ref()}
-	if _, err := Issue(f.Keys, r, approved, joining, peer, proof); !errors.Is(err, ErrPeerPending) {
-		t.Fatalf("issued before peer acceptance: %v", err)
-	}
-	proof.Accepted = approved
-	text, err = Issue(f.Keys, r, approved, joining, peer, proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	i, err := ParseInvite(text, r)
-	if err != nil || i.Anchor != approved || i.Bootstrap.Direction() != Listen {
-		t.Fatalf("issued the wrong invitation: %v", err)
-	}
-	if i.Bootstrap.Envelopes[0].Local != (envelope.Secret{2}) || i.Bootstrap.Envelopes[0].Peer != (envelope.Secret{1}) {
-		t.Fatal("invitation lost the receiving credentials")
-	}
-	r.SignPublic[0] ^= 1
-	if _, err := Issue(f.Keys, r, approved, joining, peer, proof); !errors.Is(err, ErrWrongNode) {
-		t.Fatalf("accepted mismatched signing key: %v", err)
 	}
 }

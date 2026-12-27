@@ -23,6 +23,12 @@ func commandFlags(name string) *flag.FlagSet {
 	return flags
 }
 
+func explicitFlags(flags *flag.FlagSet) map[string]bool {
+	set := make(map[string]bool, flags.NFlag())
+	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
 type nodeOptions struct {
 	name, relays                       string
 	allRelays, noRelays                bool
@@ -73,8 +79,7 @@ func (o *nodeOptions) register(flags *flag.FlagSet, allowRename, allowDisableRol
 }
 
 func (o nodeOptions) apply(flags *flag.FlagSet, node *roster.SourceNode, source *roster.Source) error {
-	set := make(map[string]bool)
-	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	set := explicitFlags(flags)
 
 	relayModes := 0
 	for _, name := range []string{"relays", "all-relays", "no-relays"} {
@@ -270,10 +275,20 @@ func defaultNode(id roster.Identity, name string) roster.SourceNode {
 }
 
 func findNode(source *roster.Source, target string) int {
-	id, _ := strconv.ParseUint(strings.TrimPrefix(target, "node-"), 10, 8)
-	return slices.IndexFunc(source.Nodes, func(n roster.SourceNode) bool {
-		return n.Name == target || uint64(n.Identity.NodeID) == id
+	if id, err := strconv.ParseUint(strings.TrimPrefix(target, "node-"), 10, 8); err == nil {
+		return nodeIndexByID(source, uint8(id))
+	}
+	return slices.IndexFunc(source.Nodes, func(n roster.SourceNode) bool { return n.Name == target })
+}
+
+func nodeIndexByID(source *roster.Source, id uint8) int {
+	i, ok := slices.BinarySearchFunc(source.Nodes, id, func(n roster.SourceNode, id uint8) int {
+		return int(n.Identity.NodeID) - int(id)
 	})
+	if !ok {
+		return -1
+	}
+	return i
 }
 
 func groupIndex(source *roster.Source, name string) int {

@@ -43,14 +43,13 @@ func (c *cli) exportMobileProfile(ctx context.Context, args []string) int {
 	default:
 		return c.usage(fmt.Sprintf("Unsupported export format %q. Use sing-box or uri.", opts.format))
 	}
-	ip := &opts.ip
 	name := pos[0]
 	if !roster.ValidLabel(name) {
 		return c.usage("Invalid profile name. Use a lowercase name like phone.")
 	}
 	var bootstrap netip.Addr
-	if *ip != "" {
-		addr, err := netip.ParseAddr(*ip)
+	if opts.ip != "" {
+		addr, err := netip.ParseAddr(opts.ip)
 		if err != nil || addr.Zone() != "" || !addr.IsGlobalUnicast() {
 			return c.usage("Server IP must be a unicast IP address")
 		}

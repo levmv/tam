@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -47,15 +46,14 @@ func (c *cli) resolveConflict(ctx context.Context, args []string) int {
 	if len(pos) != 0 || (opts.use == "") != (opts.expect == "") {
 		return c.usage("Expected roster resolve [--use HASH --expect CONFLICT]")
 	}
-	use, expect := &opts.use, &opts.expect
 	var selectedHash, expectedConflict roster.Key
-	if *use != "" {
+	if opts.use != "" {
 		var ok bool
-		selectedHash, ok = parseResolveHash(*use)
+		selectedHash, ok = parseResolveHash(opts.use)
 		if !ok {
 			return c.usage("Provide a full roster hash with --use")
 		}
-		expectedConflict, ok = parseResolveHash(*expect)
+		expectedConflict, ok = parseResolveHash(opts.expect)
 		if !ok {
 			return c.usage("Provide the full conflict fingerprint with --expect")
 		}
@@ -85,13 +83,13 @@ func (c *cli) resolveConflict(ctx context.Context, args []string) int {
 		}
 		if installed == nil {
 			installed, installedRev = source, cliRevision(rev)
-		} else if *use == "" {
+		} else if opts.use == "" {
 			branches = append(branches, branchSummary{cliRevision(rev), sourceChanges(installed, source)})
 		}
 		return nil
 	}, func(base roster.Revision, parents []roster.Revision) ([]byte, error) {
 		conflict = conflictFingerprint(base, parents)
-		if *use == "" {
+		if opts.use == "" {
 			return nil, nil
 		}
 		if conflict != expectedConflict {
@@ -119,7 +117,7 @@ func (c *cli) resolveConflict(ctx context.Context, args []string) int {
 	if reply.Error != nil {
 		return c.report(reply.Error)
 	}
-	if *use != "" {
+	if opts.use != "" {
 		return c.printRosterEdit(reply, "Resolved the roster conflict.")
 	}
 	if c.json {
@@ -172,7 +170,7 @@ func conflictFingerprint(base roster.Revision, parents []roster.Revision) roster
 func sourceChanges(base, other *roster.Source) []string {
 	var changes []string
 	for _, n := range base.Nodes {
-		i := findNode(other, fmt.Sprint(n.Identity.NodeID))
+		i := nodeIndexByID(other, n.Identity.NodeID)
 		if i < 0 {
 			changes = append(changes, fmt.Sprintf("Node %s removed and keys revoked", n.Name))
 			continue
@@ -180,7 +178,7 @@ func sourceChanges(base, other *roster.Source) []string {
 		changes = append(changes, nodeChanges(n, other.Nodes[i], base, other)...)
 	}
 	for _, n := range other.Nodes {
-		if findNode(base, fmt.Sprint(n.Identity.NodeID)) < 0 {
+		if nodeIndexByID(base, n.Identity.NodeID) < 0 {
 			changes = append(changes, fmt.Sprintf("Node %s added", n.Name))
 		}
 	}
@@ -213,10 +211,13 @@ func sourceChanges(base, other *roster.Source) []string {
 	}
 	for _, rule := range base.Rules {
 		i, exists := slices.BinarySearchFunc(other.Rules, rule, compareRules)
+		if exists && rule.Rights.Equal(other.Rules[i].Rights) {
+			continue
+		}
 		pair := fmt.Sprintf("%s -> %s", selectorName(base, rule.Source), selectorName(base, rule.Destination))
 		if !exists {
 			changes = append(changes, fmt.Sprintf("Rule %s removed (%s)", pair, describeRights(rule.Rights)))
-		} else if !reflect.DeepEqual(rule.Rights, other.Rules[i].Rights) {
+		} else {
 			changes = append(changes, fmt.Sprintf("Rule %s changed from %s to %s", pair, describeRights(rule.Rights), describeRights(other.Rules[i].Rights)))
 		}
 	}
@@ -238,7 +239,7 @@ func describeMobileListener(listener roster.MobileListener) string {
 func mobileEntryChanges(base, other *roster.Source) []string {
 	var changes []string
 	for _, entry := range base.MobileEntries {
-		name := mobileNodeName(base, entry.Node)
+		name := memberName(base, entry.Node)
 		idx, ok := mobileEntryIndex(other, entry.Node.NodeID)
 		if !ok {
 			changes = append(changes, fmt.Sprintf("Mobile entry on %s removed", name))
@@ -256,7 +257,7 @@ func mobileEntryChanges(base, other *roster.Source) []string {
 	}
 	for _, entry := range other.MobileEntries {
 		if _, ok := mobileEntryIndex(base, entry.Node.NodeID); !ok {
-			changes = append(changes, fmt.Sprintf("Mobile entry on %s added (%s)", mobileNodeName(other, entry.Node), describeMobileListener(entry.MobileListener)))
+			changes = append(changes, fmt.Sprintf("Mobile entry on %s added (%s)", memberName(other, entry.Node), describeMobileListener(entry.MobileListener)))
 		}
 	}
 	return changes
@@ -265,7 +266,7 @@ func mobileEntryChanges(base, other *roster.Source) []string {
 func mobileClientChanges(base, other *roster.Source) []string {
 	var changes []string
 	for _, client := range base.MobileClients {
-		beforeEntry := mobileNodeName(base, client.Entry)
+		beforeEntry := memberName(base, client.Entry)
 		beforeRights := describeMobileProfileRights(base, client)
 		idx, ok := mobileClientIndex(other, client.Name)
 		if !ok {
@@ -273,7 +274,7 @@ func mobileClientChanges(base, other *roster.Source) []string {
 			continue
 		}
 		next := other.MobileClients[idx]
-		afterEntry := mobileNodeName(other, next.Entry)
+		afterEntry := memberName(other, next.Entry)
 		afterRights := describeMobileProfileRights(other, next)
 		switch {
 		case client.Entry.NodeID != next.Entry.NodeID:
@@ -289,21 +290,16 @@ func mobileClientChanges(base, other *roster.Source) []string {
 	}
 	for _, client := range other.MobileClients {
 		if _, ok := mobileClientIndex(base, client.Name); !ok {
-			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s added (%s)", client.Name, mobileNodeName(other, client.Entry), describeMobileProfileRights(other, client)))
+			changes = append(changes, fmt.Sprintf("Mobile profile %s on %s added (%s)", client.Name, memberName(other, client.Entry), describeMobileProfileRights(other, client)))
 		}
 	}
 	return changes
 }
 
 func dnsAliasChanges(base, other *roster.Source) []string {
-	findAlias := func(aliases []roster.DNSAlias, name string) (int, bool) {
-		return slices.BinarySearchFunc(aliases, name, func(a roster.DNSAlias, name string) int {
-			return strings.Compare(a.Name, name)
-		})
-	}
 	var changes []string
 	for _, alias := range base.DNSAliases {
-		idx, ok := findAlias(other.DNSAliases, alias.Name)
+		idx, ok := dnsAliasIndex(other, alias.Name)
 		if !ok {
 			changes = append(changes, fmt.Sprintf("DNS alias %s -> %s removed", alias.Name, memberName(base, alias.Node)))
 			continue
@@ -313,7 +309,7 @@ func dnsAliasChanges(base, other *roster.Source) []string {
 		}
 	}
 	for _, alias := range other.DNSAliases {
-		if _, ok := findAlias(base.DNSAliases, alias.Name); !ok {
+		if _, ok := dnsAliasIndex(base, alias.Name); !ok {
 			changes = append(changes, fmt.Sprintf("DNS alias %s -> %s added", alias.Name, memberName(other, alias.Node)))
 		}
 	}
@@ -337,7 +333,7 @@ func nodeChanges(before, after roster.SourceNode, base, other *roster.Source) []
 		changes = append(changes, fmt.Sprintf("Node %s exit bandwidth changed from %d to %d Mbps (0 leaves the local ceiling)", name,
 			before.ExitMaxMbps, after.ExitMaxMbps))
 	}
-	if !reflect.DeepEqual(before.Endpoints, after.Endpoints) {
+	if !slices.EqualFunc(before.Endpoints, after.Endpoints, sameEndpoint) {
 		oldEndpoints, newEndpoints := describeEndpoints(before.Endpoints), describeEndpoints(after.Endpoints)
 		if oldEndpoints == newEndpoints {
 			changes = append(changes, fmt.Sprintf("Node %s endpoint credentials changed", name))
@@ -345,7 +341,7 @@ func nodeChanges(before, after roster.SourceNode, base, other *roster.Source) []
 			changes = append(changes, fmt.Sprintf("Node %s endpoints changed from %s to %s", name, oldEndpoints, newEndpoints))
 		}
 	}
-	if !reflect.DeepEqual(before.ConnectRelays, after.ConnectRelays) {
+	if !sameRelaySelection(before.ConnectRelays, after.ConnectRelays) {
 		changes = append(changes, fmt.Sprintf("Node %s background relays changed from %s to %s", name,
 			describeRelays(base, before.ConnectRelays), describeRelays(other, after.ConnectRelays)))
 	}
@@ -369,8 +365,4 @@ func describeEndpoints(endpoints []roster.Endpoint) string {
 
 func describeRelays(source *roster.Source, relays roster.RelaySelection) string {
 	return summarizeRelays(source, relays).String()
-}
-
-func memberName(source *roster.Source, ref roster.NodeRef) string {
-	return selectorName(source, roster.Selector{Kind: "node", Node: &ref})
 }

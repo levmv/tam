@@ -5,7 +5,6 @@ import (
 	"net/netip"
 	"slices"
 
-	"tam/internal/keys"
 	"tam/internal/roster"
 	"tam/internal/session/envelope"
 )
@@ -143,28 +142,4 @@ func listenAddress(from, to roster.NodeView, target netip.AddrPort) netip.AddrPo
 		}
 	}
 	return netip.AddrPort{}
-}
-
-// PeerAcceptance is the selected peer's reported durable acceptance. The
-// caller obtains it locally or from that authenticated peer.
-type PeerAcceptance struct {
-	Peer     roster.NodeRef
-	Accepted roster.Revision
-}
-
-// Issue checks both request keys and the selected peer's acceptance before
-// signing. The two views must describe the approved revision.
-func Issue(key *keys.Network, request Request, approved roster.Revision, joining, peer roster.NodeView, observed PeerAcceptance) (string, error) {
-	self := joining.Self.Identity
-	if self.DHPublic != request.DHPublic || self.SignPublic != request.SignPublic {
-		return "", ErrWrongNode
-	}
-	bootstrap, err := ChooseBootstrap(joining, peer)
-	if err != nil {
-		return "", err
-	}
-	if observed.Peer != peer.Self.Identity.Ref() || observed.Accepted != approved {
-		return "", ErrPeerPending
-	}
-	return SignInvite(key, Invite{RequestHash: request.Hash(), NodeID: self.NodeID, Anchor: approved, Bootstrap: bootstrap})
 }

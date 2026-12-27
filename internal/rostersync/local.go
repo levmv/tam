@@ -5,7 +5,6 @@ package rostersync
 
 import (
 	"errors"
-	"slices"
 
 	"tam/internal/keys"
 	"tam/internal/roster"
@@ -102,7 +101,7 @@ func grantsEqual(a, b []roster.Grant, ap, bp []roster.Peer, checkExitIPv6 bool) 
 	for i, grant := range a {
 		other := b[i]
 		pa, pb := peerByID(ap, grant.Node.NodeID), peerByID(bp, grant.Node.NodeID)
-		if grant.Node != other.Node || !rightsEqual(grant.Rights, other.Rights) || pa.Identity != pb.Identity ||
+		if grant.Node != other.Node || !grant.Rights.Equal(other.Rights) || pa.Identity != pb.Identity ||
 			checkExitIPv6 && pa.ExitIPv6 != pb.ExitIPv6 {
 			return false
 		}
@@ -117,10 +116,6 @@ func peerByID(peers []roster.Peer, id uint8) roster.Peer {
 		}
 	}
 	return roster.Peer{}
-}
-
-func rightsEqual(a, b roster.Rights) bool {
-	return a.Echo == b.Echo && a.Exit == b.Exit && a.Lan == b.Lan && slices.Equal(a.TCP, b.TCP) && slices.Equal(a.UDP, b.UDP)
 }
 
 // PolicyChange is retained until PolicyDone. Before is the last successfully

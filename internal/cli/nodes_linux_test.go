@@ -58,6 +58,11 @@ func TestApproveNodeWithGroups(t *testing.T) {
 	if _, changed, err := approve(request, []string{"trusted"}, false); changed || err != nil || len(f.Source.Groups[1].Members) != 1 {
 		t.Fatalf("reissuing changed the approved policy: %t, %v", changed, err)
 	}
+	mismatch := request
+	mismatch.SignPublic = newRequest(3).SignPublic
+	if _, _, err := approve(mismatch, nil, false); err == nil {
+		t.Fatal("reissued an invitation with a different signing key")
+	}
 	old := f.Source.Nodes[1].Identity.Ref()
 	entryNode := f.Source.Nodes[0].Identity.Ref()
 	client := roster.MobileClient{Name: "phone", Entry: old, Exit: old, Mesh: true, Secret: [16]byte{1}, Salt: [16]byte{2}}

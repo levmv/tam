@@ -34,13 +34,7 @@ func (c *cli) vpn(ctx context.Context, args []string) int {
 			if len(pos) != 0 {
 				return c.usage("Expected vpn on [--exit PEER]")
 			}
-			exitSet := false
-			flags.Visit(func(f *flag.Flag) {
-				if f.Name == "exit" {
-					exitSet = true
-				}
-			})
-			if exitSet && !validTarget(opts.exit) {
+			if explicitFlags(flags)["exit"] && !validTarget(opts.exit) {
 				return c.usage("--exit needs a peer name or node ID")
 			}
 			return c.editVPN(ctx, ctl.Request{Op: ctl.VPNOnOp, Target: opts.exit})

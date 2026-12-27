@@ -108,8 +108,7 @@ func (c *cli) init(ctx context.Context, args []string) int {
 	if len(pos) != 0 {
 		return c.usage("Invalid init arguments")
 	}
-	dir, restricted, ip4, ip6, options := &opts.dir, &opts.restricted, &opts.ip4, &opts.ip6, opts.node
-	files, err := openState(*dir)
+	files, err := openState(opts.dir)
 	if err != nil {
 		return c.failure(err)
 	}
@@ -143,7 +142,7 @@ func (c *cli) init(ctx context.Context, args []string) int {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return c.failure(err)
 		}
-		name := options.name
+		name := opts.node.name
 		if name == "" {
 			host, _ := os.Hostname()
 			name = strings.ToLower(strings.SplitN(host, ".", 2)[0])
@@ -152,19 +151,19 @@ func (c *cli) init(ctx context.Context, args []string) int {
 			return c.usage("Provide a valid node name with --name")
 		}
 		makeNode := func(node *roster.SourceNode, source *roster.Source) error {
-			if err := options.apply(flags, node, source); err != nil {
+			if err := opts.node.apply(flags, node, source); err != nil {
 				return err
 			}
-			if !options.noAddr && len(node.Endpoints) == 0 && len(options.addresses) == 0 {
+			if !opts.node.noAddr && len(node.Endpoints) == 0 && len(opts.node.addresses) == 0 {
 				endpoints, err := makeEndpoints(nil, nil)
 				if err != nil {
 					return err
 				}
 				node.Endpoints = endpoints
 			}
-			return options.applySharedTCP(node)
+			return opts.node.applySharedTCP(node)
 		}
-		plan, err = prepareInit(ctx, c.passwordFD, name, *ip4, *ip6, *restricted, makeNode)
+		plan, err = prepareInit(ctx, c.passwordFD, name, opts.ip4, opts.ip6, opts.restricted, makeNode)
 		if err != nil {
 			return c.failure(err)
 		}

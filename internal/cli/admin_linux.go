@@ -61,20 +61,10 @@ func (c *cli) editRoster(ctx context.Context, store *admin.Store, passwordFD int
 func (c *cli) readAdminSource(ctx context.Context, visit func(*admin.Key, roster.Service, *roster.Source) error) (ctl.Response, error) {
 	vault, err := openAdmin(false)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return ctl.Response{}, fmt.Errorf("%w: %w", errNoAdminKey, err)
-		}
 		return ctl.Response{}, err
 	}
 	defer vault.Close()
-	raw, err := vault.Read()
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return ctl.Response{}, fmt.Errorf("%w: %w", errNoAdminKey, err)
-		}
-		return ctl.Response{}, err
-	}
-	key, pins, err := unlockRaw(ctx, raw, c.passwordFD)
+	key, pins, err := unlockStore(ctx, vault, c.passwordFD)
 	if err != nil {
 		return ctl.Response{}, err
 	}
@@ -247,13 +237,7 @@ func (c *cli) adminUnlock(ctx context.Context, args []string) int {
 	if len(pos) != 0 || opts.ttl <= 0 || opts.ttl > admin.MaxSessionLifetime {
 		return c.usage("Expected admin unlock [--ttl DURATION] with duration up to 24h")
 	}
-	ttl := &opts.ttl
-	ttlSet := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "ttl" {
-			ttlSet = true
-		}
-	})
+	ttlSet := explicitFlags(flags)["ttl"]
 	vault, err := openAdmin(false)
 	if err != nil {
 		return c.failure(err)
@@ -263,7 +247,7 @@ func (c *cli) adminUnlock(ctx context.Context, args []string) int {
 	if err != nil {
 		return c.failure(err)
 	}
-	info, err := unlockSessionExplicit(ctx, raw, c.passwordFD, *ttl, ttlSet)
+	info, err := unlockSessionExplicit(ctx, raw, c.passwordFD, opts.ttl, ttlSet)
 	if err != nil {
 		return c.failure(err)
 	}

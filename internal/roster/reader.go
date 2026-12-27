@@ -17,9 +17,9 @@ const documentBlockBytes = 32 << 10
 // immutable snapshots. Overwrites cause ErrHash on affected later reads.
 // At most one fixed-size block is buffered; foreign ciphertext is not retained.
 //
-// Updates must also pass CheckNetwork against installed pins and prove descent
-// with Chain before the policy layer accepts them. I/O belongs in an adapter
-// worker, not the synchronous Node event loop.
+// Updates must also pass CheckNetwork against installed pins. The roster sync
+// worker checks ancestry against trusted revisions before policy acceptance.
+// I/O belongs in an adapter worker, not the synchronous Node event loop.
 func ReadDocument(src io.ReaderAt, size int64, public Key, limits Limits) (*Document, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err

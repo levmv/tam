@@ -53,8 +53,7 @@ func (c *cli) join(ctx context.Context, args []string) int {
 	if len(pos) != 0 || opts.prepare && opts.inviteFile != "" || opts.timeout <= 0 {
 		return c.usage("Invalid join arguments")
 	}
-	dir, iface, prepare, inviteFile, timeout := &opts.dir, &opts.iface, &opts.prepare, &opts.inviteFile, &opts.timeout
-	files, err := openState(*dir)
+	files, err := openState(opts.dir)
 	if err != nil {
 		return c.failure(err)
 	}
@@ -73,12 +72,12 @@ func (c *cli) join(ctx context.Context, args []string) int {
 			return c.failure(errors.New("the state directory already belongs to an initialized node"))
 		}
 	}
-	tty := *inviteFile == "" && terminalInput(c.in)
+	tty := opts.inviteFile == "" && terminalInput(c.in)
 	var random io.Reader
-	if *prepare || tty {
+	if opts.prepare || tty {
 		random = rand.Reader
 	}
-	pending, err := join.Prepare(files, random, func() [2]netip.AddrPort { return joinAddresses(*iface) })
+	pending, err := join.Prepare(files, random, func() [2]netip.AddrPort { return joinAddresses(opts.iface) })
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && random == nil {
 			return c.failure(errors.New("run tam join --prepare before supplying an invitation"))
@@ -86,11 +85,11 @@ func (c *cli) join(ctx context.Context, args []string) int {
 		return c.failure(err)
 	}
 	defer pending.Close()
-	if *prepare {
+	if opts.prepare {
 		return c.printJoinRequest(pending.Request())
 	}
 	i, err := pending.Invitation()
-	resuming := err == nil && *inviteFile == ""
+	resuming := err == nil && opts.inviteFile == ""
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c.failure(err)
 	}
@@ -103,7 +102,7 @@ func (c *cli) join(ctx context.Context, args []string) int {
 			}
 		} else {
 			var raw []byte
-			raw, err = readInput(c.in, *inviteFile, join.MaxInviteText, resuming)
+			raw, err = readInput(c.in, opts.inviteFile, join.MaxInviteText, resuming)
 			if err == nil && len(raw) != 0 {
 				i, err = pending.Accept(string(raw))
 				resuming = false
@@ -139,7 +138,7 @@ func (c *cli) join(ctx context.Context, args []string) int {
 		return c.failure(err)
 	}
 	if completed {
-		return c.printJoined(i.NodeID, state.Target, *dir == defaultStateDir)
+		return c.printJoined(i.NodeID, state.Target, opts.dir == defaultStateDir)
 	}
 	pending.Close()
 	released = true
@@ -149,7 +148,7 @@ func (c *cli) join(ctx context.Context, args []string) int {
 	if resuming {
 		fmt.Fprintln(c.errOut, "Resuming join with the saved invitation.")
 	}
-	d, err := daemon.Open(daemon.Config{Directory: *dir, Join: true, Network: netpolicy.Config{Interface: *iface}, Limits: limits})
+	d, err := daemon.Open(daemon.Config{Directory: opts.dir, Join: true, Network: netpolicy.Config{Interface: opts.iface}, Limits: limits})
 	if err != nil {
 		return c.failure(err)
 	}
@@ -166,7 +165,7 @@ func (c *cli) join(ctx context.Context, args []string) int {
 	if udp&join.Dial == 0 && (udp&join.Listen != 0 || tcp) && i.Bootstrap.DialTo.IsValid() {
 		fmt.Fprintf(c.errOut, "Could not open an outbound UDP socket for %s.\n", joinAddressList(i.Bootstrap.UDPDials()))
 	}
-	run, stop := context.WithTimeout(ctx, *timeout)
+	run, stop := context.WithTimeout(ctx, opts.timeout)
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- d.Run(run) }()
@@ -189,7 +188,7 @@ func (c *cli) join(ctx context.Context, args []string) int {
 		}
 		return c.report(problem)
 	}
-	return c.printJoined(d.NodeID(), status.Accepted, *dir == defaultStateDir)
+	return c.printJoined(d.NodeID(), status.Accepted, opts.dir == defaultStateDir)
 }
 
 func joinDialTargets(bootstrap join.Bootstrap, udp, tcp bool) string {

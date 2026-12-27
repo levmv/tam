@@ -188,15 +188,17 @@ func covers(source *roster.Source, sel roster.Selector, node roster.NodeRef) boo
 func selectorName(source *roster.Source, sel roster.Selector) string {
 	switch sel.Kind {
 	case "node":
-		for _, node := range source.Nodes {
-			if node.Identity.Ref() == *sel.Node {
-				return node.Name
-			}
-		}
+		return memberName(source, *sel.Node)
 	case "members":
 		return "@members"
 	default:
 		return "@" + sel.Group
+	}
+}
+
+func memberName(source *roster.Source, ref roster.NodeRef) string {
+	if i := nodeIndexByID(source, ref.NodeID); i >= 0 && source.Nodes[i].Identity.Ref() == ref {
+		return source.Nodes[i].Name
 	}
 	return ""
 }

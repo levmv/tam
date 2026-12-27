@@ -206,9 +206,12 @@ func sameSourceNode(a, b roster.SourceNode) bool {
 		a.Name == b.Name &&
 		a.Functions == b.Functions &&
 		a.ExitMaxMbps == b.ExitMaxMbps &&
-		a.ConnectRelays.Mode == b.ConnectRelays.Mode &&
-		slices.Equal(a.ConnectRelays.Nodes, b.ConnectRelays.Nodes) &&
+		sameRelaySelection(a.ConnectRelays, b.ConnectRelays) &&
 		slices.EqualFunc(a.Endpoints, b.Endpoints, sameEndpoint)
+}
+
+func sameRelaySelection(a, b roster.RelaySelection) bool {
+	return a.Mode == b.Mode && slices.Equal(a.Nodes, b.Nodes)
 }
 
 func sameEndpoint(a, b roster.Endpoint) bool {
@@ -460,16 +463,15 @@ func (c *cli) allow(ctx context.Context, args []string) int {
 	if err != nil {
 		return c.usage(err.Error())
 	}
-	all := &opts.all
 	if add {
 		if rights.Empty() {
 			return c.usage("Select at least one right")
 		}
 	} else {
-		if *all && flags.NFlag() > 1 {
+		if opts.all && flags.NFlag() > 1 {
 			return c.usage("Cannot combine --all with individual right flags")
 		}
-		if !*all && rights.Empty() {
+		if !opts.all && rights.Empty() {
 			return c.usage("Specify at least one right to remove, or use --all to remove the entire rule")
 		}
 	}
@@ -509,7 +511,7 @@ func (c *cli) allow(ctx context.Context, args []string) int {
 		}
 		actuallyRemoved = roster.Rights{}
 		if idx, exists := slices.BinarySearchFunc(source.Rules, roster.Rule{Source: from, Destination: to}, compareRules); exists {
-			if *all {
+			if opts.all {
 				actuallyRemoved = source.Rules[idx].Rights
 			} else {
 				actuallyRemoved = intersectRights(source.Rules[idx].Rights, rights)
@@ -519,7 +521,7 @@ func (c *cli) allow(ctx context.Context, args []string) int {
 		// Check every requested right (not just those found in this single rule)
 		// so the caller sees access that still remains through other rules or groups.
 		checkRights := rights
-		if *all {
+		if opts.all {
 			checkRights = actuallyRemoved
 		}
 		remaining = checkRemainingAccess(service, source, from, to, checkRights)
@@ -527,7 +529,7 @@ func (c *cli) allow(ctx context.Context, args []string) int {
 			message = ""
 			return false, nil
 		}
-		if *all {
+		if opts.all {
 			message = fmt.Sprintf("Removed the access rule from %s to %s.", selectorName(source, from), selectorName(source, to))
 		} else {
 			message = accessChangeMessage(selectorName(source, from), selectorName(source, to), actuallyRemoved, false)
@@ -747,8 +749,7 @@ func updateRule(source *roster.Source, rule roster.Rule, add bool) bool {
 		source.Rules = slices.Delete(source.Rules, idx, idx+1)
 		return true
 	}
-	if slices.Equal(before.TCP, after.TCP) && slices.Equal(before.UDP, after.UDP) &&
-		before.Echo == after.Echo && before.Exit == after.Exit && before.Lan == after.Lan {
+	if before.Equal(after) {
 		return false
 	}
 	source.Rules[idx].Rights = after

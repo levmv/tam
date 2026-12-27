@@ -199,12 +199,12 @@ func TestNodeSetAddrIdempotentAfterRosterDecode(t *testing.T) {
 	if !sameSourceNode(before, after) || !reflect.DeepEqual(before, after) {
 		t.Fatalf("repeating --addr after roster decode changed node:\nbefore=%#v\nafter=%#v", before, after)
 	}
-	// Verify sameSourceNode also treats empty non-nil slices as equal to nil.
+	// Editing and conflict previews must agree about unadvertised addresses.
 	withEmptySlice := before
 	withEmptySlice.Endpoints = slices.Clone(before.Endpoints)
 	withEmptySlice.Endpoints[1].Addresses = []netip.AddrPort{}
-	if !sameSourceNode(withEmptySlice, after) {
-		t.Fatal("sameSourceNode treated empty non-nil Addresses slice as a change")
+	if !sameSourceNode(withEmptySlice, after) || len(nodeChanges(withEmptySlice, after, nil, nil)) != 0 {
+		t.Fatal("empty address list reported as a change")
 	}
 }
 

@@ -61,8 +61,7 @@ func (c *cli) ping(ctx context.Context, args []string) int {
 		return c.usage("ping needs a peer name or node ID")
 	}
 	target := pos[0]
-	count, limit := opts.count, &opts.timeout
-	req := ctl.Request{Op: ctl.PingOp, Target: target, Size: uint16(opts.size), Timeout: limit.Milliseconds()}
+	req := ctl.Request{Op: ctl.PingOp, Target: target, Size: uint16(opts.size), Timeout: opts.timeout.Milliseconds()}
 	event := pingEvent{Version: ctl.Version, Event: "start", Target: target}
 	if c.json && c.emit(event, ctl.ExitOK) != ctl.ExitOK {
 		return ctl.ExitLocal
@@ -70,9 +69,9 @@ func (c *cli) ping(ctx context.Context, args []string) int {
 	var summary pingSummary
 	var previous *ctl.Echo
 	var failure *ctl.Problem
-	for ctx.Err() == nil && (count == 0 || summary.Sent < count) {
+	for ctx.Err() == nil && (opts.count == 0 || summary.Sent < opts.count) {
 		started := time.Now()
-		probe, done := context.WithTimeout(ctx, *limit+time.Second)
+		probe, done := context.WithTimeout(ctx, opts.timeout+time.Second)
 		r, err := ctl.Call(probe, c.socket, req, nil)
 		done()
 		if ctx.Err() != nil {
@@ -118,7 +117,7 @@ func (c *cli) ping(ctx context.Context, args []string) int {
 		if output != ctl.ExitOK {
 			return output
 		}
-		if count != 0 && summary.Sent == count {
+		if opts.count != 0 && summary.Sent == opts.count {
 			break
 		}
 		timer := time.NewTimer(time.Until(started.Add(time.Second)))

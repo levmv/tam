@@ -200,45 +200,6 @@ func TestContainerTamperingAndExactLengths(t *testing.T) {
 	}
 }
 
-func TestLinearHistoryRequiresTheExactParent(t *testing.T) {
-	f := testFixture(t, 1)
-	_, first := fixtureDocument(t, f, 1, nil)
-	_, second := fixtureDocument(t, f, 2, []Revision{first.Revision()})
-	_, third := fixtureDocument(t, f, 3, []Revision{second.Revision()})
-	chain, err := NewChain(Key(f.network.SignPublic()), Revision{}, DefaultLimits())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := chain.Advance(third.HeaderBytes()); err == nil || chain.Tip() != (Revision{}) {
-		t.Fatal("larger version bypassed missing history")
-	}
-	for _, document := range []*Document{first, second, third} {
-		if err := chain.Advance(document.HeaderBytes()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if chain.Tip() != third.Revision() {
-		t.Fatal("history tip mismatch")
-	}
-	if err := chain.Advance(second.HeaderBytes()); err == nil || chain.Tip() != third.Revision() {
-		t.Fatal("rollback changed history tip")
-	}
-	branchBody := fixtureBody(t, f, 2)
-	branchBody.Sections[0].Ciphertext = bytes.Clone(branchBody.Sections[0].Ciphertext)
-	branchBody.Sections[0].Ciphertext[0] ^= 1
-	branchRaw, err := SignDocument(f.network, 2, []Revision{first.Revision()}, branchBody, DefaultLimits())
-	if err != nil {
-		t.Fatal(err)
-	}
-	branch, err := ParseDocument(branchRaw, Key(f.network.SignPublic()), DefaultLimits())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := chain.Advance(branch.HeaderBytes()); err == nil {
-		t.Fatal("incompatible branch was silently selected")
-	}
-}
-
 func TestContainerValidityDoesNotHideAnUnusableView(t *testing.T) {
 	for _, version := range []uint16{PayloadVersion, PayloadVersion + 1} {
 		t.Run(string(rune('a'+version)), func(t *testing.T) {

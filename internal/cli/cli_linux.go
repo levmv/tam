@@ -446,15 +446,14 @@ func (c *cli) daemon(ctx context.Context, args []string) int {
 	if len(pos) != 0 || opts.id > 254 || opts.gid < -1 || opts.maxMbps > math.MaxUint32 || opts.exitMaxMbps > roster.MaxExitMbps {
 		return c.usage("Invalid daemon arguments")
 	}
-	dir, iface, id, gid, maxMbps, exitMaxMbps, proxyDNS, bridges := &opts.dir, &opts.iface, &opts.id, &opts.gid, &opts.maxMbps, &opts.exitMaxMbps, &opts.proxyDNS, opts.bridges
-	if err := netpolicy.ValidateBridges(*iface, bridges); err != nil {
+	if err := netpolicy.ValidateBridges(opts.iface, opts.bridges); err != nil {
 		return c.usage(err.Error())
 	}
 	var upstreams []netip.AddrPort
-	if *proxyDNS != "" {
-		addr, err := netip.ParseAddrPort(*proxyDNS)
+	if opts.proxyDNS != "" {
+		addr, err := netip.ParseAddrPort(opts.proxyDNS)
 		if err != nil {
-			ip, err := netip.ParseAddr(*proxyDNS)
+			ip, err := netip.ParseAddr(opts.proxyDNS)
 			if err != nil {
 				return c.usage("--proxy-dns needs an IPv4 address and optional port")
 			}
@@ -465,36 +464,36 @@ func (c *cli) daemon(ctx context.Context, args []string) int {
 		}
 		upstreams = []netip.AddrPort{addr}
 	}
-	if *gid == -1 {
+	if opts.gid == -1 {
 		group, err := user.LookupGroup("tam-control")
 		if err != nil {
 			return c.report(&ctl.Problem{Code: "control_group", Message: "The tam-control group is missing", Exit: ctl.ExitLocal})
 		}
-		*gid, err = strconv.Atoi(group.Gid)
+		opts.gid, err = strconv.Atoi(group.Gid)
 		if err != nil {
 			return c.report(ctl.Classify(err))
 		}
 	}
-	pins, key, joined, err := loadDaemonIdentity(*dir)
+	pins, key, joined, err := loadDaemonIdentity(opts.dir)
 	if err != nil {
 		return c.daemonFailure("Unable to load the prepared node identity", err)
 	}
 	defer key.Close()
-	id8 := uint8(*id)
+	id8 := uint8(opts.id)
 	if id8 == 0 && !joined {
 		id8 = 1
 	}
-	d, err := daemon.Open(daemon.Config{Directory: *dir, Keys: key, Join: joined, NoSystemDNS: opts.noSystemDNS,
-		Network: netpolicy.Config{Service: pins, SelfID: id8, Interface: *iface, IPv4Exit: true, IPv6Exit: true, SOCKS: true, DNS: true, ProxyDNS: upstreams, Bridges: bridges},
-		Limits:  roster.DefaultLimits(), TransitMaxMbps: uint32(*maxMbps), ExitMaxMbps: uint32(*exitMaxMbps)})
+	d, err := daemon.Open(daemon.Config{Directory: opts.dir, Keys: key, Join: joined, NoSystemDNS: opts.noSystemDNS,
+		Network: netpolicy.Config{Service: pins, SelfID: id8, Interface: opts.iface, IPv4Exit: true, IPv6Exit: true, SOCKS: true, DNS: true, ProxyDNS: upstreams, Bridges: opts.bridges},
+		Limits:  roster.DefaultLimits(), TransitMaxMbps: uint32(opts.maxMbps), ExitMaxMbps: uint32(opts.exitMaxMbps)})
 	if err != nil {
 		return c.daemonFailure("Unable to start tam", err)
 	}
-	if *id != 0 && uint8(*id) != d.NodeID() {
+	if opts.id != 0 && uint8(opts.id) != d.NodeID() {
 		_ = d.Close()
 		return c.usage("The node ID differs from the saved identity")
 	}
-	server, err := ctl.Listen(c.socket, *gid, d.NodeID(), d)
+	server, err := ctl.Listen(c.socket, opts.gid, d.NodeID(), d)
 	if err != nil {
 		_ = d.Close()
 		return c.daemonFailure("Unable to open the control socket", err)
