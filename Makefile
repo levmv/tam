@@ -1,11 +1,11 @@
 GO ?= go
-STATICCHECK ?= staticcheck
+STATICCHECK ?= $(GO) tool staticcheck
 FUZZTIME ?= 2s
 FUZZWORKERS ?= 2
 
 .PHONY: build gnome-extension check test test-debug test-race lint fuzz-short integration check-docs bench verify
 
-test: check
+test: lint
 	$(GO) test ./...
 
 build:
@@ -16,10 +16,10 @@ gnome-extension:
 	mkdir -p bin
 	cd desktop/tam-vpn@tam.local && zip -FS ../../bin/tam-vpn.shell-extension.zip metadata.json extension.js
 
-test-debug: check
+test-debug: lint
 	$(GO) test -tags tamdebug ./...
 
-test-race: check
+test-race: lint
 	$(GO) test -race ./...
 	$(GO) test -race -tags tamdebug ./...
 
@@ -33,10 +33,10 @@ lint: check
 	$(STATICCHECK) ./...
 	$(STATICCHECK) -tags tamdebug ./...
 
-fuzz-short: check
+fuzz-short: lint
 	GO='$(GO)' FUZZTIME='$(FUZZTIME)' FUZZWORKERS='$(FUZZWORKERS)' sh scripts/fuzz-short.sh
 
-integration: check
+integration: lint
 	@command -v iperf3 >/dev/null || printf '%s\n' 'Skipping the iperf3 integration test because iperf3 is not in PATH.'
 	$(GO) test -race -tags integration ./tests/integration/... ./internal/daemon
 	$(GO) test -race -tags integration,tamdebug ./tests/integration/... ./internal/daemon
@@ -48,4 +48,4 @@ bench: check
 	$(GO) test -run '^$$' -bench 'Benchmark(DataCodec|Transport)$$' -benchmem ./internal/wire ./internal/session/...
 	$(GO) test -run '^$$' -bench '^BenchmarkDataBothDirections$$' -benchmem ./internal/sim
 
-verify: lint test-race check-docs
+verify: test-race

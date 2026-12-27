@@ -192,7 +192,7 @@ Most commands support `--json` for scripting. Inspect daemon logs with `sudo jou
 
 ```sh
 make build        # Static Linux binary at bin/tam
-make test         # Format check, import guards, and unit/sim tests
+make test         # Lint, unit tests, and simulations
 ```
 
 For the full verification suite (`test-debug`, `test-race`, `lint`, `integration`, `fuzz-short`, `bench`, `check-docs`), see [Architecture](ARCHITECTURE.md#verification-tools).

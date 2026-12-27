@@ -24,11 +24,8 @@ jobs:
 
       - name: Verify
         run: |
-          go run ./tools/check
-          go vet ./...
-          go vet -tags tamdebug ./...
-          go test ./...
-          go test -tags tamdebug ./...
+          make test test-debug
+          git diff --exit-code
 
       - name: Build release artifacts
         run: |

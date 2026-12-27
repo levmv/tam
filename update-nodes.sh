@@ -19,9 +19,9 @@ trap cleanup EXIT
 
 usage() {
     printf 'Usage: %s [--latest | --release TAG] [USER@NODE ...] [NODE=SSH_TARGET ...]\n' "$0"
-    printf 'Updates remote nodes over mesh SSH, then updates this machine.\n'
+    printf 'Updates every remote in "tam node list", then this machine, even with SSH overrides.\n'
+    printf 'USER@NODE sets the mesh SSH login. NODE=SSH_TARGET uses regular SSH for that node.\n'
     printf 'Without --latest or --release, uses the local build at bin/tam.\n'
-    printf 'USER@NODE sets the SSH login for a mesh node. NODE=SSH_TARGET selects a regular SSH destination.\n'
 }
 
 while (($#)); do
@@ -136,6 +136,9 @@ nodes=$(jq -r '.nodes[] | select(.local != true) | .name' <<< "$roster")
 checksum=$(sha256sum < "$binary")
 checksum=${checksum%% *}
 "$binary" --version
+if [[ -n $nodes ]]; then
+    printf 'Will update %s, then this machine.\n' "${nodes//$'\n'/, }"
+fi
 
 remote_install=$(cat <<'REMOTE'
 set -eu

@@ -61,6 +61,7 @@ Roster updates and local route/VPN edits serialize through one `policyTransition
 ### 6. Link-State Routing and External Contracts
 
 - **Link-state graph:** Active links are tracked via periodic probes (UDP RTT/loss) and `LINK_ACK` stream progress. Nodes exchange node-signed LSAs; [routing/graph.go](internal/routing/graph.go) builds a directed graph from mutually advertised links where only `relay` nodes forward transit traffic, targeting sub-1.5 s TCP failover when a warm standby path exists.
+- **TCP and WSS** share a [limit of 128 concurrent mesh connections per daemon](internal/daemon/streams_linux.go). Incoming and outgoing connections count, including standby links. UDP links use no slots.
 - **External CLI/control contracts:** The GNOME Quick Settings extension ([desktop/tam-vpn@tam.local](desktop/tam-vpn@tam.local/)) depends on `tam vpn status|on|off --json` (`schema_version = 1`; [ctl/protocol.go](internal/ctl/protocol.go)). Systemd units ([deploy/systemd/](deploy/systemd/)) invoke `tam daemon` and `tam boot-guard`. Keep these interfaces backwards-compatible.
 
 ## Key Design Rationale
@@ -76,16 +77,18 @@ These choices are backed by Linux lab and VM measurements during development:
 
 ## Verification Tools
 
+The test, integration and fuzz targets run `make lint` first. For a focused run, use `go test` with a package path.
+
 ```sh
-make test         # tools/check + unit & simulator tests
+make test         # Unit & simulator tests
 make test-debug   # Same under -tags tamdebug
 make test-race    # Race detector in both standard and tamdebug builds
-make lint         # go vet + staticcheck in both builds
+make lint         # Repository checks, go vet and Staticcheck in both builds
 make integration  # Linux network-namespace integration suite (both builds, -race)
 make fuzz-short   # Short fuzz smoke pass across wire, roster, ipcheck, envelope, join, proxy, and DNS parsers
 make bench        # Codec, transport, and full bidirectional sim DATA benchmarks
 make check-docs   # Local Markdown link, heading-anchor, and Git whitespace validation
-make verify       # Combined pre-commit check: lint + test-race + check-docs
+make verify       # Pre-commit alias for test-race
 ```
 
 Run `GOFLAGS=-v make integration` to see skipped tests and their reasons. The namespace harness reports IPv6 forwarding checks as skipped when the test namespace cannot enable forwarding. The remaining bridge and VPN client checks still run. Set `TAM_TEST_NAT_REKEY=1` to include the longer NAT recovery test that waits for the production rekey timer.

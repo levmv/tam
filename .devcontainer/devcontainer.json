@@ -9,5 +9,5 @@
   "containerEnv": {
     "GOTOOLCHAIN": "auto"
   },
-  "postCreateCommand": "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ripgrep iproute2 nftables conntrack iputils-ping iperf3 libsodium23 libargon2-1 jq zip && go install honnef.co/go/tools/cmd/staticcheck@v0.8.1 && if [ -f go.mod ]; then go mod download; fi"
+  "postCreateCommand": "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ripgrep iproute2 nftables conntrack iputils-ping iperf3 libsodium23 libargon2-1 jq zip && if [ -f go.mod ]; then go mod download && go install tool; fi"
 }
