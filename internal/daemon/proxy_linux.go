@@ -39,6 +39,7 @@ type proxyRuntime struct {
 	accepting  bool
 	dns        *proxyDNSRuntime
 	local, svc *net.TCPListener
+	retrying   bool // One delayed retry covers both listeners.
 	conns      map[*proxyConn]struct{}
 	pending    int
 	localErr   error
@@ -98,21 +99,57 @@ func (r *proxyRuntime) publish(p *rostersync.Policy) {
 		return
 	}
 	r.policy, r.accepting = p, p != nil
-	var localErr, serviceErr error
+	if !r.syncListeners() {
+		r.retryListeners()
+	}
+}
+
+// syncListeners runs with mu held and reports whether all required sockets
+// are open. Only publish can resume accepting after a policy change.
+func (r *proxyRuntime) syncListeners() bool {
 	if r.local == nil {
 		loopback := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), roster.ProxyPort)
-		r.local, localErr = r.listen("tcp4", loopback, false)
+		r.local, r.localErr = r.listen("tcp4", loopback)
 	}
+	p := r.policy
 	if p != nil && (p.View.Self.Functions.Exit || p.View.Self.Functions.Lan) {
 		if r.svc == nil {
 			address, _ := p.Service.Address(p.View.Self.Identity.NodeID, true, true)
-			r.svc, serviceErr = r.listen("tcp6", netip.AddrPortFrom(address, roster.ProxyPort), true)
+			r.svc, r.serviceErr = r.listen("tcp6", netip.AddrPortFrom(address, roster.ProxyPort))
 		}
-	} else if r.svc != nil {
-		_ = r.svc.Close()
-		r.svc = nil
+	} else {
+		if r.svc != nil {
+			_ = r.svc.Close()
+		}
+		r.svc, r.serviceErr = nil, nil
 	}
-	r.localErr, r.serviceErr = localErr, serviceErr
+	return r.localErr == nil && r.serviceErr == nil
+}
+
+// Called with mu held. Keep the retry off the packet loop and let shutdown
+// interrupt the delay even when a port stays occupied.
+func (r *proxyRuntime) retryListeners() {
+	if r.retrying || !r.accepting || r.ctx.Err() != nil {
+		return
+	}
+	r.retrying = true
+	r.wg.Go(func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.ctx.Done():
+			case <-ticker.C:
+			}
+			r.mu.Lock()
+			if !r.accepting || r.ctx.Err() != nil || r.syncListeners() {
+				r.retrying = false
+				r.mu.Unlock()
+				return
+			}
+			r.mu.Unlock()
+		}
+	})
 }
 
 // A fast roster update can rename peers without changing any effective grant.
@@ -146,11 +183,12 @@ func (r *proxyRuntime) stop() {
 	if r.svc != nil {
 		_ = r.svc.Close()
 	}
+	r.local, r.svc = nil, nil
 	r.mu.Unlock()
 	r.wg.Wait()
 }
 
-func (r *proxyRuntime) listen(network string, address netip.AddrPort, remote bool) (*net.TCPListener, error) {
+func (r *proxyRuntime) listen(network string, address netip.AddrPort) (*net.TCPListener, error) {
 	socket, err := net.ListenTCP(network, net.TCPAddrFromAddrPort(address))
 	if err != nil {
 		return nil, err
@@ -159,18 +197,37 @@ func (r *proxyRuntime) listen(network string, address netip.AddrPort, remote boo
 		for {
 			conn, err := socket.AcceptTCP()
 			if err != nil {
+				r.listenerFailed(socket, err)
 				return
 			}
-			r.accept(conn, remote)
+			r.accept(socket, conn)
 		}
 	})
 	return socket, nil
 }
 
-func (r *proxyRuntime) accept(conn *net.TCPConn, remote bool) {
+func (r *proxyRuntime) listenerFailed(socket *net.TCPListener, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.accepting || r.ctx.Err() != nil || r.pending >= maxProxyPending || len(r.conns) >= maxProxyConnections {
+	// Closing a retired listener can unblock AcceptTCP after its replacement
+	// is already serving. Only the current socket can report a failure.
+	switch socket {
+	case r.local:
+		r.local, r.localErr = nil, err
+	case r.svc:
+		r.svc, r.serviceErr = nil, err
+	default:
+		return
+	}
+	_ = socket.Close()
+	r.retryListeners()
+}
+
+func (r *proxyRuntime) accept(socket *net.TCPListener, conn *net.TCPConn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	remote := socket == r.svc
+	if (!remote && socket != r.local) || !r.accepting || r.ctx.Err() != nil || r.pending >= maxProxyPending || len(r.conns) >= maxProxyConnections {
 		_ = conn.Close()
 		return
 	}

@@ -52,9 +52,13 @@ func TestLocalProxyPortConflict(t *testing.T) {
 	}
 	hosts := prepareCLIHosts(t, buildTam(t), f, raw)
 	host := hosts[0]
-	if r := host.request(t, hostCommand{Operation: "listen", Network: "tcp", Address: "127.0.0.1:1080"}); r.Error != "" {
-		t.Fatal(r.Error)
-	}
+	const address = "127.0.0.1:1080"
+	var blocker net.Listener
+	inHostNamespace(t, host.testHost, func() error {
+		blocker, err = net.Listen("tcp4", address)
+		return err
+	})
+	defer blocker.Close()
 	for i, h := range hosts {
 		h.start(t, i+1)
 	}
@@ -95,6 +99,18 @@ func TestLocalProxyPortConflict(t *testing.T) {
 	out = runCLIWithHome(t, hosts[1], home, true, false, nil, ctl.ExitOK, "network")
 	if !bytes.Contains(out, []byte("! "+peer)) || !bytes.Contains(out, []byte("Proxy failed")) {
 		t.Fatalf("network dashboard did not show the fresh remote error:\n%s", out)
+	}
+
+	// Releasing the port alone must restore the listener and clear the error.
+	if err := blocker.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, host, func(s *ctl.Status) bool {
+		return s.DataReady && !slices.ContainsFunc(s.Issues, func(i ctl.Issue) bool { return i.Component == "local_proxy" })
+	})
+	r := host.request(t, hostCommand{Operation: "probe-http-connect", Proxy: address, Address: "site.example:4242"})
+	if r.Error != "" || r.HTTPStatus != http.StatusProxyAuthRequired {
+		t.Fatalf("recovered listener did not ask for an exit: %+v", r)
 	}
 }
 

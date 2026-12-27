@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"os/exec"
 	"sync"
@@ -17,8 +18,89 @@ import (
 	"tam/internal/netnstest"
 	"tam/internal/node"
 	"tam/internal/roster"
+	"tam/internal/testnet"
 	"tam/internal/wire"
 )
+
+func TestProxyListenerRecovery(t *testing.T) {
+	if !netnstest.Enter(t) {
+		return
+	}
+	f, err := testnet.New([32]byte{89}, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	p := &node.Policy{Service: f.Service}
+	p.View.Self.Identity = f.Source.Nodes[0].Identity
+	p.View.Self.Functions.Lan = true
+	service, err := f.Service.Address(1, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"link", "set", "lo", "up"}, {"-6", "addr", "add", service.String() + "/128", "dev", "lo", "nodad"}} {
+		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	r := newProxyRuntime(t.Context(), roster.NodeRef{}, nil)
+	t.Cleanup(r.stop)
+	wait := func(what string, ready func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			r.mu.Lock()
+			ok := ready()
+			r.mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		local, mesh := r.listenerErrors()
+		t.Fatalf("waiting for %s: local=%v mesh=%v", what, local, mesh)
+	}
+
+	r.publish(p)
+	r.mu.Lock()
+	local, original := r.local, r.svc
+	r.mu.Unlock()
+	if local == nil || original == nil {
+		t.Fatal("proxy listeners did not start")
+	}
+	// Force AcceptTCP to fail while the socket still holds the port.
+	if err := original.SetDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var replacement *net.TCPListener
+	wait("automatic mesh bind", func() bool {
+		replacement = r.svc
+		return replacement != nil && replacement != original && r.serviceErr == nil
+	})
+	// A late error on a retired socket must not tear down its replacement.
+	r.listenerFailed(original, net.ErrClosed)
+	r.mu.Lock()
+	intact := r.local == local && r.svc == replacement && r.serviceErr == nil
+	r.mu.Unlock()
+	if !intact {
+		t.Fatal("retry or stale accept failure disturbed a working listener")
+	}
+
+	// A policy transition can span the retry. Only publish may resume service.
+	clientOnly := *p
+	clientOnly.View.Self.Functions.Lan = false
+	r.listenerFailed(replacement, net.ErrClosed)
+	r.prepare(&clientOnly)
+	wait("retry to stop during prepare", func() bool {
+		return !r.retrying && !r.accepting && r.svc == nil
+	})
+	r.publish(&clientOnly)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.svc != nil || r.serviceErr != nil || r.local != local || !r.accepting {
+		t.Fatal("removing the LAN role did not leave just the local proxy running")
+	}
+}
 
 func TestListenerReplacementAndFailedBind(t *testing.T) {
 	if !netnstest.Enter(t) {
