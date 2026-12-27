@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
 
@@ -20,6 +21,7 @@ const (
 	FiltersChanged Notice = 1 << iota
 	MeshChanged
 	TransportChanged
+	InactiveLinkChanged // Recheck kernel policy without invalidating UDP paths.
 	NotificationsLost
 	ExitBudgetChanged
 )
@@ -160,15 +162,24 @@ func (w *Watcher) routeNotice(typ uint16, data []byte) (Notice, error) {
 	mesh := w.mesh.Load()
 	switch typ {
 	case unix.RTM_NEWNETCONF, unix.RTM_DELNETCONF:
+		// NETCONF also covers route selection (ignore_routes_with_linkdown).
 		return TransportChanged, nil
 	case unix.RTM_NEWLINK, unix.RTM_DELLINK:
 		if len(data) < unix.SizeofIfInfomsg {
 			return 0, unix.EBADMSG
 		}
-		if binary.NativeEndian.Uint32(data[4:8]) == uint32(w.linkIndex) {
+		link := nl.DeserializeIfInfomsg(data)
+		if int(link.Index) == w.linkIndex {
 			return MeshChanged, nil
 		}
-		changed = TransportChanged
+		// A link that stayed administratively down cannot carry the outer
+		// traffic. A transition to down has the same flags but a nonzero
+		// ifi_change mask. Keep revalidating paths on all flag changes.
+		if typ == unix.RTM_NEWLINK && link.Family == unix.AF_UNSPEC && link.Index > 0 &&
+			link.Flags&unix.IFF_UP == 0 && link.Change == 0 {
+			return InactiveLinkChanged, nil
+		}
+		return TransportChanged, nil
 	case unix.RTM_NEWADDR, unix.RTM_DELADDR:
 		if len(data) < unix.SizeofIfAddrmsg {
 			return 0, unix.EBADMSG

@@ -100,6 +100,47 @@ func TestLinkListenerChangeResetsRecoveryBackoff(t *testing.T) {
 	}
 }
 
+func TestDirectRetryWhileUsingRelay(t *testing.T) {
+	const longRetry = 3600 * Second
+	e := sessionEngine{node: &Node{}, self: 1, policy: &Policy{}, routes: &meshRoutes{}}
+	e.outgoing = newBucket(linkInitBurst, linkInitRate, 0)
+	ready := func(p *peerState) *linkState {
+		return &linkState{peer: p, current: &linkGeneration{
+			addressOK: true, mtuOK: true, remoteRevision: Revision{Version: 1},
+			nextMTU: Never, nextProbe: Never,
+		}}
+	}
+	e.routes.links[2] = ready(&peerState{identity: roster.Identity{NodeID: 2}})
+	e.routes.table[3].NodeID = 2
+	p := e.newPeer(roster.Identity{NodeID: 3})
+	e.peers[3] = p
+	p.e2e = &e2eSession{current: &e2eGeneration{}}
+	l := &linkState{peer: p, addresses: []netip.AddrPort{unitAddress(2)}, retryAt: longRetry}
+	p.links[0] = l
+
+	var out []Action
+	e.demand(3)
+	e.drive(&out)
+	if e.linkInitAt(l) != longRetry {
+		t.Fatal("background link demand shortened the retry")
+	}
+	e.demandE2E(p)
+	e.drive(&out)
+	e.node.now = Second
+	e.demandE2E(p)
+	e.drive(&out)
+	if at := e.linkInitAt(l); at != 60*Second {
+		t.Fatalf("active traffic via relay: retry at %d seconds", at/Second)
+	}
+	// A second transport can already work before the route catches up.
+	p.links[1] = ready(p)
+	l.retryAt = longRetry
+	e.drive(&out)
+	if e.linkInitAt(l) != longRetry {
+		t.Fatal("working direct transport did not preserve the slow retry")
+	}
+}
+
 func TestLinkRejectedAcceptedPolicyDisablesSessions(t *testing.T) {
 	for _, invalid := range []string{"service", "network", "view"} {
 		t.Run(invalid, func(t *testing.T) {

@@ -32,16 +32,27 @@ func (c *cli) statusCommand(ctx context.Context, args []string) int {
 	if problem != nil {
 		return c.report(problem)
 	}
+	c.addBootGuardIssue(ctx, live.Status)
 	if c.json {
 		return c.emit(live, ctl.ExitOK)
 	}
 	return c.print("%s", renderLocalStatus(live.Status, terminalColor(c.out)))
 }
 
+// Query the service manager only for the local status shown to the user.
+// Admin commands may read several intermediate snapshots while paths settle.
+func (c *cli) addBootGuardIssue(ctx context.Context, status *ctl.Status) {
+	if c.socket == ctl.DefaultSocket {
+		if issue := bootGuardIssue(ctx); issue != nil {
+			status.Issues = append(status.Issues, *issue)
+		}
+	}
+}
+
 func (c *cli) readLocalStatus(ctx context.Context) (ctl.Response, *ctl.Problem) {
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	live, problem := c.readStatus(deadline, ctl.Request{Op: ctl.StatusOp})
+	live, problem := c.readStatus(deadline)
 	if problem != nil {
 		if c.socket == ctl.DefaultSocket && problem.Code == "unavailable" && localJoinPending(defaultStateDir) {
 			problem.Code = "join_pending"

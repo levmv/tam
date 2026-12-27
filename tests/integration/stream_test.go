@@ -291,6 +291,7 @@ add chain inet transport_test in { type filter hook input priority -10; policy a
 add chain inet transport_test out { type filter hook output priority -10; policy accept; }
 `)
 	if cold {
+		inHost(t, hosts[0].testHost, "ip", "link", "add", "dummy0", "type", "dummy")
 		apply("add rule inet transport_test in iifname veth2 tcp dport 10001 reject with tcp reset\n")
 	}
 	for i := len(hosts) - 1; i >= 0; i-- {
@@ -321,6 +322,12 @@ add chain inet transport_test out { type filter hook output priority -10; policy
 		if r := hosts[0].request(t, hostCommand{Operation: "echo-tcp", Address: app, TimeoutMS: 5500}); !r.Connected || r.Error != "" {
 			t.Fatalf("existing TCP application connection: %+v", r)
 		}
+	}
+	if cold {
+		// With TCP still blocked, small exchanges must keep using UDP.
+		// Drop full-size probes so a fresh MTU proof cannot hide a reset.
+		apply("add rule inet transport_test in iifname veth2 udp dport 10000 udp length > 1280 drop\n")
+		inHost(t, hosts[0].testHost, "ip", "link", "set", "dummy0", "mtu", "1400")
 	}
 	echo()
 	start := time.Now()

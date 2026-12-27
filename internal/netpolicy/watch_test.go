@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
 	"tam/internal/roster"
@@ -34,5 +35,28 @@ func TestRouteNoticesSeparateMeshAndTransport(t *testing.T) {
 				t.Fatalf("route notice = %b, %v; want %b", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLinkNoticesDistinguishDownTransition(t *testing.T) {
+	w := Watcher{linkIndex: 2}
+	for _, tc := range []struct {
+		name        string
+		typ         uint16
+		index       int32
+		flags, mask uint32
+		want        Notice
+	}{
+		{"already down", unix.RTM_NEWLINK, 3, 0, 0, InactiveLinkChanged},
+		{"just went down", unix.RTM_NEWLINK, 3, 0, unix.IFF_UP, TransportChanged},
+		{"up without carrier", unix.RTM_NEWLINK, 3, unix.IFF_UP, 0, TransportChanged},
+		{"deleted", unix.RTM_DELLINK, 3, 0, 0, TransportChanged},
+		{"mesh", unix.RTM_NEWLINK, 2, 0, 0, MeshChanged},
+	} {
+		msg := nl.NewIfInfomsg(unix.AF_UNSPEC)
+		msg.Index, msg.Flags, msg.Change = tc.index, tc.flags, tc.mask
+		if got, err := w.routeNotice(tc.typ, msg.Serialize()); err != nil || got != tc.want {
+			t.Errorf("%s: link notice = %b, %v; want %b", tc.name, got, err, tc.want)
+		}
 	}
 }

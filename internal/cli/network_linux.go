@@ -388,6 +388,7 @@ func (c *cli) networkCommand(ctx context.Context, args []string) int {
 		snap.refreshPaths(ctx, 0, c.readLocalStatus)
 		c.collectNetworkTopology(ctx, &snap, 0)
 	}
+	c.addBootGuardIssue(ctx, snap.live.Status)
 
 	groups := make([]groupSummaryRow, 0, len(snap.source.Groups))
 	for _, g := range snap.source.Groups {

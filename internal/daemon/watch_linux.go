@@ -95,12 +95,13 @@ func (d *Daemon) checkKernelPolicy(ctx context.Context) {
 }
 
 func (d *Daemon) kernelPolicyError(ctx context.Context, notice netpolicy.Notice) error {
+	const transportChecks = netpolicy.TransportChanged | netpolicy.InactiveLinkChanged
 	checkRoutes := d.meshConfigured && !d.ipv4Routes.Changing.IsValid() && d.vpn.Previous == nil
 	if !checkRoutes {
 		notice &^= netpolicy.MeshChanged
 	}
 	if !checkRoutes || !d.config.Network.VPN && len(d.config.Network.TransportIPv4) == 0 && len(d.config.Network.Bridges) == 0 {
-		notice &^= netpolicy.TransportChanged
+		notice &^= transportChecks
 	}
 	if notice == 0 || d.filterFingerprint == ([32]byte{}) {
 		return nil
@@ -125,7 +126,7 @@ func (d *Daemon) kernelPolicyError(ctx context.Context, notice netpolicy.Notice)
 			return err
 		}
 	}
-	if notice&netpolicy.TransportChanged != 0 {
+	if notice&transportChecks != 0 {
 		if d.config.Network.VPN {
 			access, err := resolveVPNAccess(query, d.config.Network)
 			if err != nil {

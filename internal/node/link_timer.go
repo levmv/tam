@@ -131,6 +131,20 @@ func (l *linkState) retryAfterFailure(now Time, hasAlternative bool) {
 	l.retryAt = After(now, delay)
 }
 
+// A relay may become the only path to an active destination after a long
+// retry was scheduled. Shorten it once, without restarting the backoff.
+// Background relay maintenance also sets p.wantedUntil, so use E2E demand.
+func (e *sessionEngine) limitRelayRetry(l *linkState) {
+	const limit = 60 * Second
+	now, p := e.node.now, l.peer
+	if l.retryAt-now <= limit || p.e2e == nil || p.e2e.wantedUntil <= now {
+		return
+	}
+	if hop := e.meshLink(p.identity.NodeID); hop != nil && hop.peer != p && e.bestLink(p) == nil {
+		l.retryAt = After(now, limit)
+	}
+}
+
 func (e *sessionEngine) networkChanged() {
 	for _, p := range e.peers {
 		if p != nil {
@@ -422,6 +436,7 @@ func (e *sessionEngine) drive(out *[]Action) {
 			if l == nil || !streamWriterReady(l) {
 				continue
 			}
+			e.limitRelayRetry(l)
 			g := l.current
 			if e.linkInitAt(l) <= now {
 				e.takeLinkInit(l)

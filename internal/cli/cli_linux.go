@@ -331,16 +331,14 @@ func shortRevision(revision ctl.Revision) string {
 	return fmt.Sprintf("%d (%s)", revision.Version, revision.Hash[:min(len(revision.Hash), 8)])
 }
 
-func (c *cli) readStatus(ctx context.Context, request ctl.Request) (ctl.Response, *ctl.Problem) {
-	r, err := ctl.Call(ctx, c.socket, request, nil)
-	var boot *ctl.Issue
-	if c.socket == ctl.DefaultSocket && request.Target == "" {
-		boot = bootGuardIssue(ctx)
-	}
+func (c *cli) readStatus(ctx context.Context) (ctl.Response, *ctl.Problem) {
+	r, err := ctl.Call(ctx, c.socket, ctl.Request{Op: ctl.StatusOp}, nil)
 	if err != nil {
 		problem := ctl.Classify(err)
-		if boot != nil && problem.Code == "unavailable" {
-			problem.Message += ". " + boot.Message
+		if c.socket == ctl.DefaultSocket && problem.Code == "unavailable" {
+			if boot := bootGuardIssue(ctx); boot != nil {
+				problem.Message += ". " + boot.Message
+			}
 		}
 		return r, problem
 	}
@@ -349,9 +347,6 @@ func (c *cli) readStatus(ctx context.Context, request ctl.Request) (ctl.Response
 	}
 	if r.Status == nil {
 		return r, ctl.Classify(errors.New("missing status"))
-	}
-	if boot != nil {
-		r.Status.Issues = append(r.Status.Issues, *boot)
 	}
 	return r, nil
 }

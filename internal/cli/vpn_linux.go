@@ -59,13 +59,14 @@ func (c *cli) vpn(ctx context.Context, args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	r, problem := c.readStatus(ctx, ctl.Request{Op: ctl.StatusOp})
+	r, problem := c.readStatus(ctx)
 	if problem != nil {
 		return c.report(problem)
 	}
 	if r.Status.VPN == nil {
 		return c.report(&ctl.Problem{Code: "vpn_unavailable", Message: "The daemon did not report VPN status", Exit: ctl.ExitLocal})
 	}
+	c.addBootGuardIssue(ctx, r.Status)
 	if c.json {
 		return c.emit(r, ctl.ExitOK)
 	}
