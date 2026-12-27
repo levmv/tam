@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -22,27 +23,89 @@ import (
 	"tam/internal/wire"
 )
 
-func TestProxyListenerRecovery(t *testing.T) {
-	if !netnstest.Enter(t) {
-		return
-	}
+func listenerTestPolicy(t *testing.T) *node.Policy {
+	t.Helper()
 	f, err := testnet.New([32]byte{89}, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	p := &node.Policy{Service: f.Service}
-	p.View.Self.Identity = f.Source.Nodes[0].Identity
-	p.View.Self.Functions.Lan = true
-	service, err := f.Service.Address(1, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"link", "set", "lo", "up"}, {"-6", "addr", "add", service.String() + "/128", "dev", "lo", "nodad"}} {
+	t.Cleanup(f.Close)
+	v4, _ := f.Service.Address(1, false, false)
+	v6, _ := f.Service.Address(1, true, false)
+	service, _ := f.Service.Address(1, true, true)
+	for _, args := range [][]string{
+		{"link", "set", "lo", "up"},
+		{"addr", "add", v4.String() + "/32", "dev", "lo"},
+		{"-6", "addr", "add", v6.String() + "/128", "dev", "lo", "nodad"},
+		{"-6", "addr", "add", service.String() + "/128", "dev", "lo", "nodad"},
+	} {
 		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
 	}
+	p := &node.Policy{Service: f.Service}
+	p.View.Self.Identity = f.Source.Nodes[0].Identity
+	return p
+}
+
+func TestDNSListenerRecovery(t *testing.T) {
+	if !netnstest.Enter(t) {
+		return
+	}
+	p := listenerTestPolicy(t)
+	p.View.Names = []roster.Name{{NodeID: 1, Name: "host"}}
+	v4, _ := p.Service.Address(1, false, false)
+	r := newDNSRuntime(t.Context(), "lo", 1, nil, false, true)
+	t.Cleanup(r.stop)
+	r.sync(p, 0)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	d := &Daemon{node: &node.Node{}, dns: r}
+	dnsError := func() error {
+		var s node.Status
+		d.addStatusIssues(&s)
+		return s.DNSErr
+	}
+	// Expire each operation while its socket still owns the port.
+	for _, tc := range []struct {
+		addr     net.Addr
+		deadline func(time.Time) error
+	}{
+		{r.listeners[0].udp.LocalAddr(), r.listeners[0].udp.SetReadDeadline},
+		{r.listeners[1].tcp.Addr(), r.listeners[1].tcp.SetDeadline},
+	} {
+		if err := tc.deadline(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(3 * time.Second)
+		for dnsError() == nil {
+			if time.Now().After(until) {
+				t.Fatalf("%s listener failure was not reported", tc.addr.Network())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := tc.deadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		resolver := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, tc.addr.Network(), tc.addr.String())
+		}}
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		got, err := resolver.LookupNetIP(ctx, "ip4", "host.tam.")
+		cancel()
+		if err != nil || len(got) != 1 || got[0].Unmap() != v4 || dnsError() != nil {
+			t.Fatalf("%s DNS after retry: got %v, lookup error %v, listener error %v", tc.addr.Network(), got, err, dnsError())
+		}
+	}
+}
+
+func TestProxyListenerRecovery(t *testing.T) {
+	if !netnstest.Enter(t) {
+		return
+	}
+	p := listenerTestPolicy(t)
+	p.View.Self.Functions.Lan = true
 	r := newProxyRuntime(t.Context(), roster.NodeRef{}, nil)
 	t.Cleanup(r.stop)
 	wait := func(what string, ready func() bool) {

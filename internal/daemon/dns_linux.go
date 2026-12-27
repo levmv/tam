@@ -28,6 +28,8 @@ const (
 	catalogWriteWait = 250 * time.Millisecond
 )
 
+var errDNSListener = errors.New("DNS listener temporarily unavailable")
+
 type dnsListener struct {
 	udp *net.UDPConn
 	tcp *net.TCPListener
@@ -43,6 +45,7 @@ type dnsRuntime struct {
 	policy    *node.Policy
 	err       error
 	retry     node.Time
+	retrying  atomic.Int32 // UDP readers and TCP accept loops waiting after an I/O failure.
 	resolved  resolvedRuntime
 	external  dnsForwarder
 	exit      bool
@@ -193,13 +196,39 @@ func (d *dnsRuntime) stop() {
 	d.wg.Wait()
 }
 
+func (d *dnsRuntime) listenerError() error {
+	if d.err == nil && d.retrying.Load() != 0 {
+		return errDNSListener
+	}
+	return d.err
+}
+
+// Only shutdown closes a bound DNS socket. Retry on the same socket so a
+// read or accept error leaves the other protocol and address family running.
+func (d *dnsRuntime) retryRead(err error) bool {
+	if errors.Is(err, net.ErrClosed) {
+		return false
+	}
+	d.retrying.Add(1)
+	defer d.retrying.Add(-1)
+	select {
+	case <-d.ctx.Done():
+		return false
+	case <-time.After(time.Second):
+		return true
+	}
+}
+
 func (d *dnsRuntime) serveUDP(socket *net.UDPConn) {
 	self := socket.LocalAddr().(*net.UDPAddr).AddrPort().Addr()
 	var raw [maxCatalogQuery + 1]byte
 	for {
 		n, caller, err := socket.ReadFromUDPAddrPort(raw[:])
 		if err != nil {
-			return
+			if !d.retryRead(err) {
+				return
+			}
+			continue
 		}
 		if n <= maxCatalogQuery {
 			_ = d.reply(raw[:n], caller.Addr(), self, false, func(_ context.Context, out []byte) error {
@@ -217,7 +246,10 @@ func (d *dnsRuntime) acceptTCP(listener *net.TCPListener) {
 	for {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
-			return
+			if !d.retryRead(err) {
+				return
+			}
+			continue
 		}
 		select {
 		case d.tcp <- struct{}{}:

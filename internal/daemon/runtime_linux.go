@@ -303,7 +303,7 @@ func (d *Daemon) addStatusIssues(status *node.Status) {
 		status.LocalProxyErr, status.MeshProxyErr = d.proxy.listenerErrors()
 	}
 	if d.dns != nil {
-		status.DNSErr = d.dns.err
+		status.DNSErr = d.dns.listenerError()
 		status.SystemDNS = resolverStates[resolverStarting]
 		if d.dns.resolved.disabled || d.dns.policy != nil {
 			status.SystemDNS = d.dns.resolved.status()
