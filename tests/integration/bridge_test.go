@@ -74,9 +74,6 @@ func TestContainerBridge(t *testing.T) {
 	}
 	ipv6Forwarding := prepareForwarding(home.testHost, "net.ipv6.conf.all.forwarding")
 	ipv6 := ipv6Forwarding == nil
-	if ipv6Forwarding != nil {
-		t.Logf("Skipping IPv6 bridge checks: %v", ipv6Forwarding)
-	}
 	inHostNamespace(t, vps.testHost, func() error {
 		_, release := startDNSUpstream(t, "192.0.2.1:5300")
 		close(release)
@@ -125,11 +122,14 @@ func TestContainerBridge(t *testing.T) {
 	inHost(t, home.testHost, "ip", "addr", "add", "172.30.10.1/24", "dev", "br-test")
 	inHost(t, container.testHost, "ip", "addr", "add", "172.30.10.2/24", "dev", "eth0")
 	inHost(t, container.testHost, "ip", "route", "add", "default", "via", "172.30.10.1")
-	if ipv6 {
+	t.Run("IPv6Forwarding", func(t *testing.T) {
+		if !ipv6 {
+			t.Skipf("IPv6 forwarding cannot be enabled on the bridge host: %v", ipv6Forwarding)
+		}
 		inHost(t, home.testHost, "ip", "-6", "addr", "add", "fd11:30:10::1/64", "dev", "br-test", "nodad")
 		inHost(t, container.testHost, "ip", "-6", "addr", "add", "fd11:30:10::2/64", "dev", "eth0", "nodad")
 		inHost(t, container.testHost, "ip", "-6", "route", "add", "default", "via", "fd11:30:10::1")
-	}
+	})
 	waitStatus(t, home, func(s *ctl.Status) bool {
 		return ready(s) && !issue(s, "bridge_unavailable", "br-test")
 	})

@@ -2,6 +2,7 @@
 package netnstest
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -44,7 +45,31 @@ func EnterFor(t *testing.T, timeout time.Duration) bool {
 		t.Fatalf("isolated network test: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+	// A skipped Go test exits successfully. Mirror only the named test's
+	// result and its skipped subtests, keeping the child's reasons above.
+	for line := range bytes.Lines(out) {
+		name, ok := skippedTest(line)
+		if !ok {
+			continue
+		}
+		if name == t.Name() {
+			t.SkipNow()
+		}
+		if sub, ok := strings.CutPrefix(name, t.Name()+"/"); ok {
+			t.Run(sub, func(t *testing.T) { t.Skip("Skipped in the isolated test. See the parent log.") })
+		}
+	}
 	return false
+}
+
+// Match the -test.v result line, including indentation for nested tests.
+func skippedTest(line []byte) (string, bool) {
+	result, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("--- SKIP: "))
+	if !ok {
+		return "", false
+	}
+	name, _, ok := bytes.Cut(result, []byte(" ("))
+	return string(name), ok
 }
 
 // WithFastRaceExit disables the race detector's default 1-second sleep on child

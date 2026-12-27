@@ -561,7 +561,7 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 		}
 	}
 
-	probe := func(network, ep string, want bool) {
+	probe := func(t *testing.T, network, ep string, want bool) {
 		t.Helper()
 		r := client.request(t, hostCommand{Operation: "exchange", Network: network, Address: ep})
 		if (r.Error == "") != want {
@@ -577,8 +577,8 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 	}
 
 	// Both direct IPv4 and direct IPv6 reach upstream before VPN is enabled.
-	probe("udp", endpoint4, true)
-	probe("udp", endpoint6, true)
+	probe(t, "udp", endpoint4, true)
+	probe(t, "udp", endpoint6, true)
 
 	exitV6.start(t, 2)
 	exitV4.start(t, 3)
@@ -615,13 +615,15 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 		t.Fatalf("VPN IPv6 table missing tam0 or unreachable fallback:\n%s", routes6)
 	}
 
-	if ipv6ForwardReady {
+	t.Run("IPv6Forwarding", func(t *testing.T) {
+		if !ipv6ForwardReady {
+			t.Skip(ipv6ForwardSkip)
+		}
 		waitMesh(t, client)
-		probe("udp", endpoint4, true)
-		probe("tcp", endpoint4, true)
-		probe("udp", endpoint6, true)
-		probe("tcp", endpoint6, true)
-
+		probe(t, "udp", endpoint4, true)
+		probe(t, "tcp", endpoint4, true)
+		probe(t, "udp", endpoint6, true)
+		probe(t, "tcp", endpoint6, true)
 		exitFlowMark := fmt.Sprintf("%d/%d", netpolicy.ExitAuthorizationMark|1, netpolicy.ExitAuthorizationMask|0xff)
 		for _, proto := range []string{"udp", "tcp"} {
 			if flows := hostOutput(t, exitV6.testHost, "conntrack", "-L", "-f", "ipv6", "-p", proto, "-d", public6, "--mark", exitFlowMark); !strings.Contains(flows, "dst="+public6) {
@@ -631,12 +633,12 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 		if flows := hostOutput(t, client.testHost, "conntrack", "-L", "-f", "ipv6", "-d", public6, "--mark", strconv.Itoa(netpolicy.ClientAuthorizationMark)); !strings.Contains(flows, "dst="+public6) {
 			t.Fatalf("client missing IPv6 ClientAuthorizationMark: %s", flows)
 		}
-	}
+	})
 
 	// Stopping the client daemon must block direct IPv6 egress as well as IPv4 (kill switch).
 	client.stop()
-	probe("udp", endpoint4, false)
-	probe("udp", endpoint6, false)
+	probe(t, "udp", endpoint4, false)
+	probe(t, "udp", endpoint6, false)
 	client.start(t, 1)
 	waitStatus(t, client, func(s *ctl.Status) bool {
 		return s.DataReady && s.VPN != nil && s.VPN.On && s.VPN.IPv6 && !s.VPN.Applying &&
@@ -644,7 +646,7 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 	})
 	if ipv6ForwardReady {
 		waitMesh(t, client)
-		probe("tcp", endpoint6, true)
+		probe(t, "tcp", endpoint6, true)
 	}
 
 	// Live switch to IPv4-only exit: default ::/0 -> tam0 must disappear cleanly,
@@ -663,8 +665,8 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 	}
 	probeUnreachable(endpoint6)
 	wantCLI(t, client, ctl.ExitOK, nil, "ping", "exit-v4", "--count", "1", "--timeout", "5s")
-	probe("udp", endpoint4, true)
-	probe("tcp", endpoint4, true)
+	probe(t, "udp", endpoint4, true)
+	probe(t, "tcp", endpoint4, true)
 
 	// Live switch back to IPv6 exit restores default dev tam0 (and IPv6 data when forwarding is enabled).
 	wantCLI(t, client, ctl.ExitOK, nil, "exit", "use", "exit-v6")
@@ -673,8 +675,8 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 			s.VPN.Exit != nil && s.VPN.Exit.NodeID == 2
 	})
 	if ipv6ForwardReady {
-		probe("udp", endpoint6, true)
-		probe("tcp", endpoint6, true)
+		probe(t, "udp", endpoint6, true)
+		probe(t, "tcp", endpoint6, true)
 	}
 
 	// Live roster update disabling ExitIPv6 on exit-v6 while VPN stays on must
@@ -705,17 +707,13 @@ func TestVPNIPv6ExitAndLiveSwitching(t *testing.T) {
 	}
 	probeUnreachable(endpoint6)
 	if ipv6ForwardReady {
-		probe("udp", endpoint4, true)
-		probe("tcp", endpoint4, true)
+		probe(t, "udp", endpoint4, true)
+		probe(t, "tcp", endpoint4, true)
 	}
 
 	// Turning VPN off restores direct IPv4 and direct IPv6.
 	wantCLI(t, client, ctl.ExitOK, nil, "vpn", "off")
 	waitStatus(t, client, func(s *ctl.Status) bool { return s.DataReady && s.VPN != nil && !s.VPN.On && !s.VPN.Applying })
-	probe("udp", endpoint4, true)
-	probe("udp", endpoint6, true)
-
-	if !ipv6ForwardReady {
-		t.Skipf("%s (client IPv6 VPN route/conntrack switching, ENETUNREACH/EHOSTUNREACH fallback, fail-closed exit conflict, and rev-2 client downgrade all passed; live exit-side IPv6 forwarding requires writable net.ipv6.conf.all.forwarding=1)", ipv6ForwardSkip)
-	}
+	probe(t, "udp", endpoint4, true)
+	probe(t, "udp", endpoint6, true)
 }

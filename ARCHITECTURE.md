@@ -88,5 +88,7 @@ make check-docs   # Local Markdown link, heading-anchor, and Git whitespace vali
 make verify       # Combined pre-commit check: lint + test-race + check-docs
 ```
 
+Run `GOFLAGS=-v make integration` to see skipped tests and their reasons. The namespace harness reports IPv6 forwarding checks as skipped when the test namespace cannot enable forwarding. The remaining bridge and VPN client checks still run. Set `TAM_TEST_NAT_REKEY=1` to include the longer NAT recovery test that waits for the production rekey timer.
+
 - **Reference vectors:** Independent Python/Go generators verify exact binary encodings and cryptographic transcripts in [testdata/vectors/](testdata/vectors/README.md) (wire frames, Noise IK, UDP/TCP envelopes, roster binary payloads, Argon2id/AEAD admin key, join messages, and Ed25519 LSAs).
 - **Systemd upgrade testing:** Full VM/systemd service installation and upgrade flow lives in [tests/systemd/upgrade.sh](tests/systemd/upgrade.sh).
