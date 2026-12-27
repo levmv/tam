@@ -385,7 +385,7 @@ func (c *cli) networkCommand(ctx context.Context, args []string) int {
 	}
 	if snap.liveMatched {
 		c.collectNetworkHealth(ctx, snap.nodes, snap.live.Status.Accepted, snap.healthPermit)
-		c.refreshAdminPaths(ctx, &snap, 0)
+		snap.refreshPaths(ctx, 0, c.readLocalStatus)
 		c.collectNetworkTopology(ctx, &snap, 0)
 	}
 
@@ -591,7 +591,7 @@ func (c *cli) nodeShow(ctx context.Context, target string) int {
 	}
 	if snap.liveMatched {
 		c.collectSinglePeerHealth(ctx, &snap.nodes[idx], snap.live.Status.Accepted, snap.healthPermit)
-		c.refreshAdminPaths(ctx, &snap, snap.nodes[idx].ID)
+		snap.refreshPaths(ctx, snap.nodes[idx].ID, c.readLocalStatus)
 		c.collectNetworkTopology(ctx, &snap, snap.nodes[idx].ID)
 	}
 	if c.json {
@@ -881,17 +881,18 @@ func plural(n int, singular, plural string) string {
 	return plural
 }
 
-// refreshAdminPaths re-reads local daemon status after health polling so PATH
-// reflects direct links opened by the probes. If any responsive peer with a
-// direct dial candidate is still routed via a relay, it polls briefly for the
-// direct handshake and LSA update to settle without blocking on unreachable
-// direct paths.
-func (c *cli) refreshAdminPaths(ctx context.Context, snap *adminSnapshot, target uint8) {
+const networkPathSettleTimeout = 400 * time.Millisecond
+
+// refreshPaths takes a fresh status after health polling, then waits
+// briefly for direct handshakes and LSAs from peers still using a relay.
+// The optional reads share a deadline and keep the last matching snapshot
+// if the daemon stops responding.
+func (snap *adminSnapshot) refreshPaths(ctx context.Context, target uint8, readStatus func(context.Context) (ctl.Response, *ctl.Problem)) {
 	if !snap.liveMatched || snap.healthPermit == nil || !hasPolledPeer(snap.nodes, target) {
 		return
 	}
-	refresh := func() bool {
-		live, prob := c.readLocalStatus(ctx)
+	refresh := func(ctx context.Context) bool {
+		live, prob := readStatus(ctx)
 		if prob != nil || live.Status == nil {
 			return false
 		}
@@ -902,24 +903,23 @@ func (c *cli) refreshAdminPaths(ctx context.Context, snap *adminSnapshot, target
 		}
 		snap.live = live
 		applyLivePeers(snap.nodes, live.Status.Peers)
-		return true
+		return needsPathSettle(snap.nodes, target)
 	}
-	if !refresh() || !needsPathSettle(snap.nodes, target) || networkPathSettleTimeout <= 0 {
+	if !refresh(ctx) {
 		return
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, networkPathSettleTimeout)
 	defer cancel()
-	interval := min(networkPathSettleTimeout, max(time.Millisecond, networkPathSettleInterval))
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
+	// Each read also collects local issues and kernel counters. Space them
+	// out when a direct link takes longer to open or stays unavailable.
+	for _, delay := range [...]time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond} {
 		select {
 		case <-settleCtx.Done():
 			return
-		case <-ticker.C:
-			if !refresh() || !needsPathSettle(snap.nodes, target) {
-				return
-			}
+		case <-time.After(delay):
+		}
+		if settleCtx.Err() != nil || !refresh(settleCtx) {
+			return
 		}
 	}
 }

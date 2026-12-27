@@ -24,12 +24,10 @@ import (
 // total) so a single lost E2E INIT (1.0-1.1 s retry), a relay failover, or a
 // dropped HealthRequest datagram does not produce a false timeout.
 var (
-	healthProbeBurst          = node.DiagnosticSendBurst
-	healthProbeInterval       = time.Second/node.DiagnosticSendRate + 10*time.Millisecond
-	healthProbeTimeout        = 1500 * time.Millisecond
-	healthProbeAttempts       = 2
-	networkPathSettleTimeout  = 400 * time.Millisecond
-	networkPathSettleInterval = 50 * time.Millisecond
+	healthProbeBurst    = node.DiagnosticSendBurst
+	healthProbeInterval = time.Second/node.DiagnosticSendRate + 10*time.Millisecond
+	healthProbeTimeout  = 1500 * time.Millisecond
+	healthProbeAttempts = 2
 )
 
 func statusHealthPermit(key *admin.Key, self uint8, source *roster.Source) (*wire.HealthPermit, error) {

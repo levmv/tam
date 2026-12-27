@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"tam/internal/ctl"
@@ -637,111 +638,69 @@ func TestCollectNetworkHealthPacesPastDaemonBurst(t *testing.T) {
 	}
 }
 
-type sequenceStatusBackend struct {
-	mu      sync.Mutex
-	calls   int
-	replies []node.Action
-}
-
-func (b *sequenceStatusBackend) Control(_ context.Context, c node.Control) (node.Action, error) {
-	if c.Kind != node.ControlStatus {
-		return node.Action{}, node.ErrUnsupported
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	idx := min(b.calls, len(b.replies)-1)
-	b.calls++
-	return b.replies[idx], nil
-}
-
-func (*sequenceStatusBackend) ImportRoster(context.Context, io.Reader) (roster.Revision, error) {
-	return roster.Revision{}, node.ErrUnsupported
+func TestRefreshAdminPathsBoundsRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		snap := adminSnapshot{
+			liveMatched: true, healthPermit: &wire.HealthPermit{},
+			nodes: []networkNode{{ID: 3, NextHop: 2, Transports: []string{"udp"}}},
+		}
+		calls := 0
+		start := time.Now()
+		snap.refreshPaths(t.Context(), 3, func(ctx context.Context) (ctl.Response, *ctl.Problem) {
+			calls++
+			if calls > 1 {
+				deadline, ok := ctx.Deadline()
+				if !ok || deadline.After(start.Add(networkPathSettleTimeout)) {
+					t.Fatal("retry escaped the shared settle deadline")
+				}
+			}
+			return ctl.Response{Status: &ctl.Status{Peers: []ctl.Peer{{ID: 3, NextHop: 2, E2EReady: true}}}}, nil
+		})
+		if calls < 2 || calls > 4 || time.Since(start) > networkPathSettleTimeout {
+			t.Fatalf("persistent relay path took %d reads in %v", calls, time.Since(start))
+		}
+	})
 }
 
 func TestRefreshAdminPathsSettlesDirectAndRespectsRevision(t *testing.T) {
-	oldTimeout, oldInterval := networkPathSettleTimeout, networkPathSettleInterval
-	t.Cleanup(func() {
-		networkPathSettleTimeout, networkPathSettleInterval = oldTimeout, oldInterval
+	synctest.Test(t, func(t *testing.T) {
+		rev := ctl.Revision{Version: 1, Hash: "roster"}
+		zero := int64(0)
+		snap := adminSnapshot{
+			revision: rev, liveMatched: true, healthPermit: &wire.HealthPermit{},
+			nodes: []networkNode{
+				{ID: 1, Self: true},
+				{ID: 3, NextHop: 2, Transports: []string{"udp"}, LastSeenMS: &zero,
+					Traffic: []wire.InterfaceTraffic{{Name: "eth0", RXBytes: 100, TXBytes: 50}}},
+				{ID: 4, NextHop: 2},
+			},
+		}
+		calls := 0
+		snap.refreshPaths(t.Context(), 0, func(context.Context) (ctl.Response, *ctl.Problem) {
+			calls++
+			peer := ctl.Peer{ID: 3, NextHop: 2}
+			if calls > 1 {
+				age := int64(150)
+				peer.NextHop, peer.UsableLinks, peer.E2EReady, peer.LastSeenMS = 3, 1, true, &age
+			}
+			return ctl.Response{Status: &ctl.Status{Accepted: rev, Peers: []ctl.Peer{peer, {ID: 4, NextHop: 2}}}}, nil
+		})
+		// Peer 4 has no dial candidates on either side. It must not keep polling.
+		peer := snap.nodes[1]
+		if calls != 2 || !snap.liveMatched || peer.NextHop != 3 || peer.UsableLinks != 1 || !peer.E2EReady {
+			t.Fatalf("expected a direct path after two reads, got %d reads and %+v", calls, peer)
+		}
+		if peer.LastSeenMS == nil || *peer.LastSeenMS != 0 || len(peer.Traffic) != 1 {
+			t.Fatalf("refresh overwrote health metadata: %+v", peer)
+		}
+
+		snap.refreshPaths(t.Context(), 3, func(context.Context) (ctl.Response, *ctl.Problem) {
+			return ctl.Response{Status: &ctl.Status{Accepted: ctl.Revision{Version: 2}}}, nil
+		})
+		if snap.liveMatched || snap.nodes[1].NextHop != 3 {
+			t.Fatal("revision mismatch did not invalidate live data while preserving the previous path")
+		}
 	})
-	networkPathSettleTimeout = 200 * time.Millisecond
-	networkPathSettleInterval = 5 * time.Millisecond
-
-	rev1 := roster.Revision{Version: 1, Hash: roster.Key{0xab}}
-	ctlRev1 := ctl.Revision{Version: 1, Hash: strings.Repeat("ab", 1) + strings.Repeat("00", 31)}
-	rev2 := roster.Revision{Version: 2, Hash: roster.Key{0xcd}}
-
-	backend := &sequenceStatusBackend{
-		replies: []node.Action{
-			{
-				Status: node.Status{DataReady: true, Accepted: rev1, Target: rev1},
-				Peers: []node.PeerStatus{
-					{ID: 1, Name: "self", Self: true},
-					{ID: 2, Name: "relay", NextHop: 2, UsableLinks: 1, E2EReady: true},
-					{ID: 3, Name: "lan", NextHop: 2, UsableLinks: 0, E2EReady: true},
-					{ID: 4, Name: "nat-peer", NextHop: 2, UsableLinks: 0, E2EReady: true},
-				},
-			},
-			{
-				Status: node.Status{DataReady: true, Accepted: rev1, Target: rev1},
-				Peers: []node.PeerStatus{
-					{ID: 1, Name: "self", Self: true},
-					{ID: 2, Name: "relay", NextHop: 2, UsableLinks: 1, E2EReady: true},
-					{ID: 3, Name: "lan", NextHop: 3, UsableLinks: 1, E2EReady: true, LastReplyAge: 150 * node.Second / 1000},
-					{ID: 4, Name: "nat-peer", NextHop: 2, UsableLinks: 0, E2EReady: true},
-				},
-			},
-		},
-	}
-	c, _ := testCLIWithBackend(t, backend)
-	zero := int64(0)
-	snap := adminSnapshot{
-		revision:     ctlRev1,
-		liveMatched:  true,
-		healthPermit: &wire.HealthPermit{},
-		nodes: []networkNode{
-			{ID: 1, Name: "self", Self: true, Observed: true},
-			{ID: 2, Name: "relay", Observed: true, NextHop: 2, UsableLinks: 1, Transports: []string{"udp"}, LastSeenMS: &zero},
-			{ID: 3, Name: "lan", Observed: true, NextHop: 2, UsableLinks: 0, Transports: []string{"udp"}, LastSeenMS: &zero,
-				Traffic: []wire.InterfaceTraffic{{Name: "eth0", RXBytes: 100, TXBytes: 50}}},
-			{ID: 4, Name: "nat-peer", Observed: true, NextHop: 2, UsableLinks: 0, LastSeenMS: &zero},
-		},
-	}
-
-	c.refreshAdminPaths(t.Context(), &snap, 0)
-	if !snap.liveMatched || snap.nodes[2].NextHop != 3 || snap.nodes[2].UsableLinks != 1 {
-		t.Fatalf("lan did not settle to Direct: %+v", snap.nodes[2])
-	}
-	if snap.nodes[2].LastSeenMS == nil || *snap.nodes[2].LastSeenMS != 0 || len(snap.nodes[2].Traffic) != 1 {
-		t.Fatalf("refresh overwrote health metadata: %+v", snap.nodes[2])
-	}
-	// Once dialable peers settled, nat-peer (no advertised transports on either
-	// side) must not keep polling until the timeout.
-	if backend.calls != 2 {
-		t.Fatalf("status calls = %d, want 2", backend.calls)
-	}
-
-	// A revision change during refresh must mark liveMatched false without
-	// combining peers from the new roster.
-	revBackend := &sequenceStatusBackend{
-		replies: []node.Action{{Status: node.Status{DataReady: true, Accepted: rev2, Target: rev2}}},
-	}
-	c2, _ := testCLIWithBackend(t, revBackend)
-	snap2 := adminSnapshot{
-		revision:     ctlRev1,
-		liveMatched:  true,
-		healthPermit: &wire.HealthPermit{},
-		nodes: []networkNode{
-			{ID: 1, Name: "self", Self: true, Observed: true},
-			{ID: 3, Name: "lan", Observed: true, NextHop: 2, Transports: []string{"udp"}},
-		},
-	}
-	c2.refreshAdminPaths(t.Context(), &snap2, 3)
-	if snap2.liveMatched {
-		t.Fatal("revision mismatch did not clear liveMatched")
-	}
-	if snap2.nodes[1].NextHop != 2 {
-		t.Fatalf("revision mismatch overwrote peer state: %+v", snap2.nodes[1])
-	}
 }
 
 type flakyHealthBackend struct {
