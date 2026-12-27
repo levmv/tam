@@ -244,15 +244,18 @@ func TestMeshReverseZonesAndPTR(t *testing.T) {
 
 	// Remote callers are refused and reverse zones stay owned (never forwarded).
 	for _, qname := range []string{"2.7.4.10.in-addr.arpa.", reverseDNSName(n37v6)} {
-		if !c.ownsZone(qname) {
-			t.Fatalf("ownsZone(%q) = false, want true", qname)
+		if !c.ownsZone(qname) || !c.ownsZone(strings.TrimSuffix(qname, ".")) {
+			t.Fatalf("catalog and proxy spellings of %q must both be local", qname)
 		}
 		resp := c.response(packDNSQuery(t, qname, dnsmessage.TypePTR), false)
 		if resp == nil || resp.RCode != dnsmessage.RCodeRefused || resp.Authoritative {
 			t.Fatalf("remote %s: unexpected response %+v", qname, resp)
 		}
 	}
-	for _, outside := range []string{"2.8.4.10.in-addr.arpa.", "1.1.1.1.in-addr.arpa.", reverseDNSName(netip.MustParseAddr("fd00::1"))} {
+	for _, outside := range []string{
+		"2.8.4.10.in-addr.arpa.", "2.17.4.10.in-addr.arpa.", "1.1.1.1.in-addr.arpa.",
+		reverseDNSName(netip.MustParseAddr("fd00::1")),
+	} {
 		if c.ownsZone(outside) {
 			t.Fatalf("ownsZone(%q) = true, want false", outside)
 		}
@@ -291,7 +294,8 @@ func TestFilterDNSAnswerMeshReverseZones(t *testing.T) {
 		View:     roster.NodeView{Names: []roster.Name{{NodeID: 2, Name: "n37"}}},
 	}
 	c := newDNSCatalog(policy)
-	reverse := c.reverseZoneNames()
+	// Match wire names against the rootless zones used by the proxy.
+	reverse := meshReverseZones(service)
 	n37v6, _ := service.Address(2, true, false)
 
 	for _, tc := range []struct {
@@ -300,7 +304,7 @@ func TestFilterDNSAnswerMeshReverseZones(t *testing.T) {
 		wantLocal dnsmessage.RCode
 		wantPTR   string
 	}{
-		{"visible IPv4 PTR", "2.7.4.10.in-addr.arpa.", dnsmessage.RCodeSuccess, "n37.tam."},
+		{"visible IPv4 PTR", "2.7.4.10.IN-ADDR.ARPA.", dnsmessage.RCodeSuccess, "n37.tam."},
 		{"visible IPv6 PTR", reverseDNSName(n37v6), dnsmessage.RCodeSuccess, "n37.tam."},
 		{"hidden IPv4 PTR", "3.7.4.10.in-addr.arpa.", dnsmessage.RCodeNameError, ""},
 	} {

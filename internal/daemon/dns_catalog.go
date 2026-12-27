@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"tam/internal/proxy"
 	"tam/internal/roster"
 	"tam/internal/rostersync"
 )
@@ -193,10 +194,8 @@ func (c *dnsCatalog) response(raw []byte, local bool) *dnsmessage.Message {
 	name = strings.ToLower(name)
 	if q.Class != dnsmessage.ClassINET || !local {
 		out.RCode = dnsmessage.RCodeRefused
-	} else if meshDNSName(name) {
-		c.answer(out, q)
-	} else if c != nil && c.inReverseZone(name) {
-		c.answerReverse(out, q, name)
+	} else if c.ownsZone(name) {
+		c.answerZone(out, q, name)
 	} else if c != nil && c.aliases[name] != 0 {
 		// Only the exact name is local, even when the OS sends this DNS
 		// server its descendants too (for example _acme-challenge).
@@ -208,12 +207,17 @@ func (c *dnsCatalog) response(raw []byte, local bool) *dnsmessage.Message {
 	return out
 }
 
-func (c *dnsCatalog) answer(out *dnsmessage.Message, q dnsmessage.Question) {
+// name is the lowercase catalog key including the root dot. Keep q.Name in
+// the caller's original spelling for the answer.
+func (c *dnsCatalog) answerZone(out *dnsmessage.Message, q dnsmessage.Question, name string) {
 	if c == nil {
 		out.RCode = dnsmessage.RCodeServerFailure
 		return
 	}
-	name := dnsName(q.Name)
+	if !proxy.InDNSZone(name, "tam") {
+		c.answerReverse(out, q, name)
+		return
+	}
 	out.Authoritative = true
 	if name == "tam." {
 		if q.Type == dnsmessage.TypeSOA {
@@ -226,14 +230,6 @@ func (c *dnsCatalog) answer(out *dnsmessage.Message, q dnsmessage.Question) {
 	}
 	if len(out.Answers) == 0 {
 		out.Authorities = []dnsmessage.Resource{c.soa()}
-	}
-}
-
-func (c *dnsCatalog) answerZone(out *dnsmessage.Message, q dnsmessage.Question, name string) {
-	if meshDNSName(name) {
-		c.answer(out, q)
-	} else {
-		c.answerReverse(out, q, name)
 	}
 }
 
@@ -276,16 +272,16 @@ func (c *dnsCatalog) answerReverse(out *dnsmessage.Message, q dnsmessage.Questio
 }
 
 func (c *dnsCatalog) hasReverseDescendant(name string) bool {
-	hasDescendant := func(candidate string) bool {
-		return len(candidate) > len(name) && candidate[len(candidate)-len(name)-1] == '.' && strings.HasSuffix(candidate, name)
+	isDescendant := func(candidate string) bool {
+		return len(candidate) > len(name) && proxy.InDNSZone(candidate, name)
 	}
 	for candidate := range c.ptr {
-		if hasDescendant(candidate) {
+		if isDescendant(candidate) {
 			return true
 		}
 	}
 	for candidate := range c.aliases {
-		if hasDescendant(candidate) {
+		if isDescendant(candidate) {
 			return true
 		}
 	}
@@ -315,37 +311,18 @@ func (c *dnsCatalog) reverseZoneNames() [2]string {
 }
 
 func (c *dnsCatalog) ownsZone(name string) bool {
-	return ownedDNSZone(name, c.reverseZoneNames())
-}
-
-func ownedDNSZone(name string, reverse [2]string) bool {
-	return meshDNSName(name) || inDNSZone(name, reverse[0]) || inDNSZone(name, reverse[1])
-}
-
-func (c *dnsCatalog) inReverseZone(name string) bool {
-	_, _, ok := c.reverseZone(name)
-	return ok
+	reverse := c.reverseZoneNames()
+	return proxy.InMeshDNSZone(name, reverse[:])
 }
 
 func (c *dnsCatalog) reverseZone(name string) (zone string, owner dnsmessage.Name, ok bool) {
-	if c == nil {
-		return "", dnsmessage.Name{}, false
-	}
-	if inDNSZone(name, c.rev4) {
+	if proxy.InDNSZone(name, c.rev4) {
 		return c.rev4, c.rev4Name, true
 	}
-	if inDNSZone(name, c.rev6) {
+	if proxy.InDNSZone(name, c.rev6) {
 		return c.rev6, c.rev6Name, true
 	}
 	return "", dnsmessage.Name{}, false
-}
-
-func inDNSZone(name, zone string) bool {
-	return zone != "" && (name == zone || strings.HasSuffix(name, "."+zone))
-}
-
-func meshDNSName(name string) bool {
-	return name == "tam." || strings.HasSuffix(name, ".tam.")
 }
 
 func singleDNSQuestion(p *dnsmessage.Parser) bool {

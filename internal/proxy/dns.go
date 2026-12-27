@@ -35,7 +35,7 @@ func Lookup(ctx context.Context, dial *net.Dialer, servers []netip.AddrPort, nam
 		recordType = dnsmessage.TypeAAAA
 	}
 	for hops := 0; ; {
-		if blockedDNSName(name, blockedZones) {
+		if InMeshDNSZone(name, blockedZones) {
 			return nil, ErrDNSPolicy
 		}
 		queried := name
@@ -68,14 +68,27 @@ func Lookup(ctx context.Context, dial *net.Dialer, servers []netip.AddrPort, nam
 	}
 }
 
-func blockedDNSName(name string, zones []string) bool {
-	name = strings.ToLower(strings.TrimSuffix(name, "."))
-	if MeshName(name) {
+// InDNSZone matches a zone apex or a descendant without regard to ASCII case.
+// DNS messages include the final root dot, while proxy targets and resolver
+// routes omit it. Either spelling is valid for both arguments.
+func InDNSZone(name, zone string) bool {
+	name = strings.TrimSuffix(name, ".")
+	zone = strings.TrimSuffix(zone, ".")
+	if zone == "" || len(name) < len(zone) {
+		return false
+	}
+	start := len(name) - len(zone)
+	return (start == 0 || name[start-1] == '.') && strings.EqualFold(name[start:], zone)
+}
+
+// InMeshDNSZone checks .tam and the mesh reverse zones. Custom aliases are
+// exact catalog entries and do not claim their descendants.
+func InMeshDNSZone(name string, reverse []string) bool {
+	if InDNSZone(name, "tam") {
 		return true
 	}
-	for _, zone := range zones {
-		zone = strings.ToLower(strings.TrimSuffix(zone, "."))
-		if zone != "" && (name == zone || strings.HasSuffix(name, "."+zone)) {
+	for _, zone := range reverse {
+		if InDNSZone(name, zone) {
 			return true
 		}
 	}
@@ -101,7 +114,7 @@ func dnsRecords(records []dnsmessage.Resource, name string, recordType dnsmessag
 			if err != nil || alias != "" && alias != next {
 				return nil, "", errDNS
 			}
-			if blockedDNSName(next, blockedZones) {
+			if InMeshDNSZone(next, blockedZones) {
 				return nil, "", ErrDNSPolicy
 			}
 			alias = next

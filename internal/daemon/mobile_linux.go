@@ -360,7 +360,7 @@ func (r *mobileRuntime) open(ctx context.Context, c *mobileConn, state *mobilePo
 		if target.Name != "" {
 			name := target.Name + "."
 			id := state.meshCatalog.aliases[name]
-			if meshDNSName(name) {
+			if proxy.InDNSZone(name, "tam") {
 				id = state.meshCatalog.nodeID(name)
 				if id == 0 {
 					return nil
@@ -404,7 +404,7 @@ func (r *mobileRuntime) open(ctx context.Context, c *mobileConn, state *mobilePo
 		}
 		return dialAddress(ctx, addr).value
 	}
-	if state.exitCatalog.ownsZone(target.Name + ".") {
+	if state.exitCatalog.ownsZone(target.Name) {
 		return nil
 	}
 	key := r.dnsRoute(ctx, state, c.credential)

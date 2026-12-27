@@ -193,5 +193,3 @@ func DNSName(raw string) (string, error) {
 	}
 	return strings.ToLower(name), nil
 }
-
-func MeshName(name string) bool { return name == "tam" || strings.HasSuffix(name, ".tam") }

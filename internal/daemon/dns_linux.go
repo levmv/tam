@@ -311,7 +311,7 @@ func (d *dnsRuntime) reply(raw []byte, caller, self netip.Addr, tcp bool, write 
 	}
 	if d.policy != nil && response.RCode == dnsmessage.RCodeRefused && len(response.Questions) == 1 {
 		q := response.Questions[0]
-		if q.Class == dnsmessage.ClassINET && !d.catalog.ownsZone(dnsName(q.Name)) {
+		if q.Class == dnsmessage.ClassINET && !d.catalog.ownsZone(q.Name.String()) {
 			key := dnsQueryKey{policy: policy, reverse: d.catalog.reverseZoneNames(), question: q}
 			if local {
 				key.catalog = d.catalog

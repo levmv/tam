@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"tam/internal/node"
+	"tam/internal/proxy"
 	"tam/internal/roster"
 )
 
@@ -331,7 +332,7 @@ func resolvedDomainConflicts(domains []resolvedLinkDomain, index int32, target *
 		name := strings.TrimSuffix(strings.ToLower(domain.Name), ".")
 		// Split DNS domains claim only matching names. A second root domain
 		// competes with tam for every ordinary VPN lookup.
-		if name == "tam" || strings.HasSuffix(name, ".tam") || target.vpn && name == "" {
+		if proxy.InDNSZone(domain.Name, "tam") || target.vpn && name == "" {
 			meshOrVPN = true
 			continue
 		}
@@ -341,7 +342,7 @@ func resolvedDomainConflicts(domains []resolvedLinkDomain, index int32, target *
 			}
 			if name == zone {
 				addContested(zone)
-			} else if strings.HasSuffix(name, "."+zone) {
+			} else if proxy.InDNSZone(domain.Name, zone) {
 				// Another link's narrower route shadows only that subtree under
 				// systemd-resolved's longest-match routing; report the conflict
 				// while keeping the parent reverse zone for all other mesh IPs.

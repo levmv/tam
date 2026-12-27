@@ -169,7 +169,7 @@ func TestExitDNS(t *testing.T) {
 	if got := exchangeTestDNS(t, udp, query("missing.example.", dnsmessage.TypeA, false)); got.RCode != dnsmessage.RCodeNameError {
 		t.Fatalf("upstream NXDOMAIN was lost: %+v", got)
 	}
-	if got := catalogQuery(t, udp, "host-002.tam.", dnsmessage.TypeA); got.RCode != dnsmessage.RCodeRefused {
+	if got := catalogQuery(t, udp, "host-002.TAM.", dnsmessage.TypeA); got.RCode != dnsmessage.RCodeRefused {
 		t.Fatalf("exit disclosed its catalog: %+v", got)
 	}
 	mark := fmt.Sprintf("%d/%d", linuxio.ProxyMark|1, netpolicy.ProxyEgressMask|0xff)

@@ -551,7 +551,7 @@ func (r *proxyRuntime) openExternal(ctx context.Context, c *proxyConn, service r
 		return attempt.code, attempt.value
 	}
 	reverse := meshReverseZones(service)
-	if proxy.MeshName(target.Name) || inDNSZone(target.Name, reverse[0]) || inDNSZone(target.Name, reverse[1]) {
+	if proxy.InMeshDNSZone(target.Name, reverse[:]) {
 		return proxy.Denied, netip.AddrPort{}
 	}
 	dns := r.dns.active.Load()

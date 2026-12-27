@@ -266,7 +266,7 @@ func filterDNSAnswer(answer dnsmessage.Message, wire []byte, catalog *dnsCatalog
 			return nil, errDNSAnswer
 		}
 		chain = append(chain, alias)
-		if ownedDNSZone(next, reverse) {
+		if proxy.InMeshDNSZone(next, reverse[:]) {
 			answer.RCode = dnsmessage.RCodeSuccess
 			answer.Authoritative = false
 			answer.Answers, answer.Authorities, answer.Additionals = keepCNAMESignatures(chain, answer.Answers), nil, nil
@@ -286,7 +286,7 @@ func filterDNSAnswer(answer dnsmessage.Message, wire []byte, catalog *dnsCatalog
 	}
 	for _, records := range [3][]dnsmessage.Resource{answer.Answers, answer.Authorities, answer.Additionals} {
 		for _, rr := range records {
-			if ownedDNSZone(dnsName(rr.Header.Name), reverse) {
+			if proxy.InMeshDNSZone(rr.Header.Name.String(), reverse[:]) {
 				return nil, errDNSAnswer
 			}
 		}
